@@ -1340,7 +1340,11 @@ class VerificationEngine:
         )
         sensitive_check_literals = list(
             dict.fromkeys(
-                [s for s in [*merged_targets, *merged_concat_fragments] if len(s) >= 4]
+                [
+                    s
+                    for s in [*merged_targets, *merged_concat_fragments]
+                    if len(s) >= 4
+                ]
             )
         )
 
@@ -1689,9 +1693,7 @@ class VerificationEngine:
         # Build candidate Vault descriptors (original + R8 obfuscated name if mapped)
         expected_vault_descriptors: set[str] = set()
         if vault_ledger is not None and vault_ledger.vault_class:
-            expected_vault_descriptors.add(
-                class_to_descriptor(vault_ledger.vault_class)
-            )
+            expected_vault_descriptors.add(class_to_descriptor(vault_ledger.vault_class))
             if mapping_summary is not None:
                 mapped_cls = mapping_summary.classes.get(vault_ledger.vault_class)
                 if mapped_cls is not None and mapped_cls.obfuscated_name:
