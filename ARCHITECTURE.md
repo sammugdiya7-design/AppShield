@@ -154,6 +154,7 @@ Post-protection verification replaces subjective marketing scores with empirical
 | **CHK-ALN-01** | 4-Byte ZIP Page Alignment | `VERIFIED` | All archive entries align to 4-byte boundaries for mmap. | Does not prove application runtime stability. |
 | **CHK-STR-01** | String Constant Pool Scan | `HEURISTIC` | Scans string constants for credentials/tokens with redaction. | Cannot guarantee that no obfuscated or dynamic secrets exist. |
 | **CHK-CMP-01** | Informational Structural Inspection | `INFORMATIONAL` | Static Dalvik 035–040 header and table boundary compliance. | Does NOT prove runtime execution without live device testing. |
+| **CHK-VLT-01** | System B Vault & Target Policy Verification *(Optional / System B)* | `UNSUPPORTED` (B1) / `VERIFIED` (Vault) | Verifies `data_protection` policy correctness, multi-module coverage, redacted diagnostics, and exact MUTF-8 DEX leak absence when Vault transforms apply. | When `vault_applied=False` (Phase B1 foundation), reports `SKIPPED`/`UNSUPPORTED` and does NOT prove string encryption occurred. |
 
 ### Strict Status Separation & Configuration Enforcement:
 - **`is_verified_protected`**: Set to `True` only when `verification.enabled` is `True`, all mandatory core checks (`CHK-BLD-01`, `CHK-APK-01`, `CHK-SYM-01`, `CHK-ALN-01`, plus `CHK-SIG-01` when signing is enabled) are executed and pass with 0 failures and 0 inconclusive checks.

@@ -74,6 +74,8 @@ CANONICAL_VERIFICATION_CHECKS: tuple[str, ...] = (
     "structural_decompilation_info",
 )
 
+OPTIONAL_VERIFICATION_CHECKS: tuple[str, ...] = ("vault_verification",)
+
 CHECK_KEY_TO_ID: dict[str, str] = {
     "build_execution": "CHK-BLD-01",
     "apk_structure": "CHK-APK-01",
@@ -82,7 +84,30 @@ CHECK_KEY_TO_ID: dict[str, str] = {
     "package_alignment": "CHK-ALN-01",
     "string_pool_inspection": "CHK-STR-01",
     "structural_decompilation_info": "CHK-CMP-01",
+    "vault_verification": "CHK-VLT-01",
 }
+
+SUPPORTED_SELECTION_MODES: tuple[str, ...] = ("explicit", "all_app_classes")
+SUPPORTED_CONCAT_MODES: tuple[str, ...] = ("desugar", "exclude", "fail")
+DEFAULT_MAX_STRING_LENGTH_BYTES: int = 16_384
+MAX_DEX_MUTF8_STRING_BYTES: int = 65_535
+DATA_PROTECTION_TARGET_IDENTIFIER_REGEX = re.compile(
+    r"^[a-zA-Z_$][a-zA-Z0-9_$.*#<>-]*$"
+)
+VAULT_PACKAGE_REGEX = re.compile(
+    r"^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)+$"
+)
+FORBIDDEN_VAULT_PACKAGE_PREFIXES: tuple[str, ...] = (
+    "android.",
+    "androidx.",
+    "java.",
+    "javax.",
+    "kotlin.",
+    "kotlinx.",
+    "dalvik.",
+    "sun.",
+    "com.android.",
+)
 
 MANDATORY_ACCEPTANCE_CHECK_IDS: frozenset[str] = frozenset(
     {
@@ -170,6 +195,295 @@ class VerificationConfig:
     fail_on_check_failure: bool = True
     checks: list[str] = field(
         default_factory=lambda: list(CANONICAL_VERIFICATION_CHECKS)
+    )
+
+
+MODULE_PATH_REGEX = re.compile(r"^:?[a-zA-Z0-9_.-]+(?::[a-zA-Z0-9_.-]+)*$")
+ALLOWED_DATA_PROTECTION_KEYS: frozenset[str] = frozenset(
+    {
+        "enabled",
+        "selection_mode",
+        "include_packages",
+        "include_classes",
+        "exclude_packages",
+        "exclude_classes",
+        "exclude_patterns",
+        "explicit_targets",
+        "include_modules",
+        "exclude_modules",
+        "include_third_party_packages",
+        "max_string_length_bytes",
+        "fail_on_unsupported",
+        "fail_on_partial_coverage",
+        "concat_mode",
+        "vault_package",
+        "emit_diagnostics",
+        "redact_diagnostics",
+    }
+)
+
+
+@dataclass
+class DataProtectionConfig:
+    """
+    System B data and string protection policy configuration.
+
+    Disabled by default (`enabled: false`) so baseline R8 protection workflows remain
+    unaffected unless explicitly enabled. When enabled, configures pre-R8 AES-256-GCM
+    string Vault instrumentation, compatibility exclusions, and CHK-VLT-01 auditing.
+    """
+
+    enabled: bool = False
+    selection_mode: str = "explicit"
+    include_packages: list[str] = field(default_factory=list)
+    include_classes: list[str] = field(default_factory=list)
+    exclude_packages: list[str] = field(default_factory=list)
+    exclude_classes: list[str] = field(default_factory=list)
+    exclude_patterns: list[str] = field(default_factory=list)
+    explicit_targets: list[str] = field(default_factory=list)
+    include_modules: list[str] = field(default_factory=list)
+    exclude_modules: list[str] = field(default_factory=list)
+    include_third_party_packages: list[str] = field(default_factory=list)
+    max_string_length_bytes: int = DEFAULT_MAX_STRING_LENGTH_BYTES
+    fail_on_unsupported: bool = False
+    fail_on_partial_coverage: bool = False
+    concat_mode: str = "desugar"
+    vault_package: str = ""
+    emit_diagnostics: bool = True
+    redact_diagnostics: bool = True
+
+
+def validate_data_protection_invariants(dp_cfg: DataProtectionConfig) -> list[str]:
+    """Return invariant violation messages for a constructed `DataProtectionConfig`."""
+    errors: list[str] = []
+    if dp_cfg.selection_mode not in SUPPORTED_SELECTION_MODES:
+        errors.append(f"Unsupported selection_mode '{dp_cfg.selection_mode}'.")
+    if dp_cfg.selection_mode == "all_app_classes" and (
+        dp_cfg.include_packages or dp_cfg.include_classes or dp_cfg.explicit_targets
+    ):
+        errors.append(
+            "selection_mode 'all_app_classes' conflicts with non-empty "
+            "'include_packages', 'include_classes', or 'explicit_targets'."
+        )
+    if dp_cfg.concat_mode not in SUPPORTED_CONCAT_MODES:
+        errors.append(f"Unsupported concat_mode '{dp_cfg.concat_mode}'.")
+    if (
+        isinstance(dp_cfg.max_string_length_bytes, bool)
+        or not isinstance(dp_cfg.max_string_length_bytes, int)
+        or dp_cfg.max_string_length_bytes < 1
+        or dp_cfg.max_string_length_bytes > MAX_DEX_MUTF8_STRING_BYTES
+    ):
+        errors.append(
+            f"max_string_length_bytes ({dp_cfg.max_string_length_bytes}) out of bounds "
+            f"[1..{MAX_DEX_MUTF8_STRING_BYTES}]."
+        )
+    if not dp_cfg.redact_diagnostics:
+        errors.append("redact_diagnostics must remain true to prevent secret leakage.")
+    if dp_cfg.vault_package:
+        vp = dp_cfg.vault_package.strip()
+        if not VAULT_PACKAGE_REGEX.match(vp) or vp.startswith(
+            FORBIDDEN_VAULT_PACKAGE_PREFIXES
+        ):
+            errors.append(
+                f"Invalid vault_package '{dp_cfg.vault_package}': must be a valid non-framework Java package."
+            )
+    return errors
+
+
+def _validate_string_list_field(
+    raw_value: Any,
+    field_path: str,
+    *,
+    pattern: re.Pattern[str] | None = None,
+    pattern_hint: str | None = None,
+) -> list[str]:
+    """Validate an optional list of non-empty strings, deduplicated preserving order."""
+    if raw_value is None:
+        return []
+    if not isinstance(raw_value, list) or not all(
+        isinstance(item, str) for item in raw_value
+    ):
+        raise ConfigValidationError(f"'{field_path}' must be a list of strings.")
+
+    validated: list[str] = []
+    for item in raw_value:
+        trimmed = item.strip()
+        if not trimmed:
+            raise ConfigValidationError(
+                f"'{field_path}' cannot contain empty or whitespace-only entries."
+            )
+        if pattern is not None and not pattern.match(trimmed):
+            hint = f" ({pattern_hint})" if pattern_hint else ""
+            raise ConfigValidationError(
+                f"Invalid entry '{trimmed}' in '{field_path}'{hint}."
+            )
+        if trimmed not in validated:
+            validated.append(trimmed)
+    return validated
+
+
+def validate_data_protection_config(raw_dp: Any) -> DataProtectionConfig:
+    """Validate and parse the optional `data_protection` configuration section."""
+    if raw_dp is None:
+        return DataProtectionConfig()
+    if not isinstance(raw_dp, dict):
+        raise ConfigValidationError("'data_protection' section must be a dictionary.")
+
+    unknown_keys = sorted(set(raw_dp.keys()) - ALLOWED_DATA_PROTECTION_KEYS)
+    if unknown_keys:
+        raise ConfigValidationError(
+            f"Unknown key(s) in 'data_protection': {', '.join(unknown_keys)}. "
+            f"Supported keys: {', '.join(sorted(ALLOWED_DATA_PROTECTION_KEYS))}."
+        )
+
+    bool_values: dict[str, bool] = {}
+    for key, default in (
+        ("enabled", False),
+        ("fail_on_unsupported", False),
+        ("fail_on_partial_coverage", False),
+        ("emit_diagnostics", True),
+        ("redact_diagnostics", True),
+    ):
+        raw_bool = raw_dp.get(key, default)
+        if not isinstance(raw_bool, bool):
+            raise ConfigValidationError(f"'data_protection.{key}' must be a boolean.")
+        bool_values[key] = raw_bool
+
+    if not bool_values["redact_diagnostics"]:
+        raise ConfigValidationError(
+            "'data_protection.redact_diagnostics' must remain true to prevent exposing "
+            "plaintext target secrets in diagnostics."
+        )
+
+    raw_mode = raw_dp.get("selection_mode", "explicit")
+    if not isinstance(raw_mode, str) or raw_mode not in SUPPORTED_SELECTION_MODES:
+        supported = ", ".join(SUPPORTED_SELECTION_MODES)
+        raise ConfigValidationError(
+            f"Invalid 'data_protection.selection_mode': '{raw_mode}'. "
+            f"Supported modes: {supported}."
+        )
+
+    raw_concat = raw_dp.get("concat_mode", "desugar")
+    if not isinstance(raw_concat, str) or raw_concat not in SUPPORTED_CONCAT_MODES:
+        supported_concat = ", ".join(SUPPORTED_CONCAT_MODES)
+        raise ConfigValidationError(
+            f"Invalid 'data_protection.concat_mode': '{raw_concat}'. "
+            f"Supported modes: {supported_concat}."
+        )
+
+    raw_vault_pkg = raw_dp.get("vault_package", "")
+    if not isinstance(raw_vault_pkg, str):
+        raise ConfigValidationError("'data_protection.vault_package' must be a string.")
+    vault_pkg = raw_vault_pkg.strip()
+    if vault_pkg and (
+        not VAULT_PACKAGE_REGEX.match(vault_pkg)
+        or vault_pkg.startswith(FORBIDDEN_VAULT_PACKAGE_PREFIXES)
+    ):
+        raise ConfigValidationError(
+            f"Invalid 'data_protection.vault_package': '{vault_pkg}'. "
+            "Must be a valid multi-segment non-framework Java package (e.g. 'com.acme.shield')."
+        )
+
+    include_packages = _validate_string_list_field(
+        raw_dp.get("include_packages"),
+        "data_protection.include_packages",
+        pattern=DATA_PROTECTION_TARGET_IDENTIFIER_REGEX,
+        pattern_hint="use dot-separated package names (e.g. 'com.example.secrets')",
+    )
+    include_classes = _validate_string_list_field(
+        raw_dp.get("include_classes"),
+        "data_protection.include_classes",
+        pattern=DATA_PROTECTION_TARGET_IDENTIFIER_REGEX,
+        pattern_hint="use dot-separated class names (e.g. 'com.example.ApiConfig')",
+    )
+    exclude_packages = _validate_string_list_field(
+        raw_dp.get("exclude_packages"),
+        "data_protection.exclude_packages",
+        pattern=DATA_PROTECTION_TARGET_IDENTIFIER_REGEX,
+        pattern_hint="use dot-separated package names",
+    )
+    exclude_classes = _validate_string_list_field(
+        raw_dp.get("exclude_classes"),
+        "data_protection.exclude_classes",
+        pattern=DATA_PROTECTION_TARGET_IDENTIFIER_REGEX,
+        pattern_hint="use dot-separated class names",
+    )
+    explicit_targets = _validate_string_list_field(
+        raw_dp.get("explicit_targets"),
+        "data_protection.explicit_targets",
+        pattern=DATA_PROTECTION_TARGET_IDENTIFIER_REGEX,
+        pattern_hint="use class or class#symbol identifiers (e.g. 'com.example.ApiConfig#KEY')",
+    )
+    include_third_party_packages = _validate_string_list_field(
+        raw_dp.get("include_third_party_packages"),
+        "data_protection.include_third_party_packages",
+        pattern=DATA_PROTECTION_TARGET_IDENTIFIER_REGEX,
+        pattern_hint="use dot-separated external package names",
+    )
+    include_modules = _validate_string_list_field(
+        raw_dp.get("include_modules"),
+        "data_protection.include_modules",
+        pattern=MODULE_PATH_REGEX,
+        pattern_hint="use Gradle module paths such as ':app' or ':core'",
+    )
+    exclude_modules = _validate_string_list_field(
+        raw_dp.get("exclude_modules"),
+        "data_protection.exclude_modules",
+        pattern=MODULE_PATH_REGEX,
+        pattern_hint="use Gradle module paths such as ':feature'",
+    )
+    exclude_patterns = _validate_string_list_field(
+        raw_dp.get("exclude_patterns"),
+        "data_protection.exclude_patterns",
+    )
+    for regex_text in exclude_patterns:
+        try:
+            re.compile(regex_text)
+        except re.error as exc:
+            raise ConfigValidationError(
+                f"Invalid regex in 'data_protection.exclude_patterns' ('{regex_text}'): {exc}"
+            ) from exc
+
+    raw_max_len = raw_dp.get("max_string_length_bytes", DEFAULT_MAX_STRING_LENGTH_BYTES)
+    if isinstance(raw_max_len, bool) or not isinstance(raw_max_len, int):
+        raise ConfigValidationError(
+            "'data_protection.max_string_length_bytes' must be an integer."
+        )
+    if raw_max_len < 1 or raw_max_len > MAX_DEX_MUTF8_STRING_BYTES:
+        raise ConfigValidationError(
+            f"'data_protection.max_string_length_bytes' ({raw_max_len}) must be between "
+            f"1 and {MAX_DEX_MUTF8_STRING_BYTES}."
+        )
+
+    if raw_mode == "all_app_classes" and (
+        include_packages or include_classes or explicit_targets
+    ):
+        raise ConfigValidationError(
+            "Configuration conflict: 'data_protection.selection_mode: all_app_classes' "
+            "cannot be combined with non-empty 'include_packages', 'include_classes', or "
+            "'explicit_targets'. Use 'selection_mode: explicit' to restrict targets by "
+            "package/class/symbol, or clear include filters when protecting all app classes."
+        )
+
+    return DataProtectionConfig(
+        enabled=bool_values["enabled"],
+        selection_mode=raw_mode,
+        include_packages=include_packages,
+        include_classes=include_classes,
+        exclude_packages=exclude_packages,
+        exclude_classes=exclude_classes,
+        exclude_patterns=exclude_patterns,
+        explicit_targets=explicit_targets,
+        include_modules=include_modules,
+        exclude_modules=exclude_modules,
+        include_third_party_packages=include_third_party_packages,
+        max_string_length_bytes=raw_max_len,
+        fail_on_unsupported=bool_values["fail_on_unsupported"],
+        fail_on_partial_coverage=bool_values["fail_on_partial_coverage"],
+        concat_mode=raw_concat,
+        vault_package=vault_pkg,
+        emit_diagnostics=bool_values["emit_diagnostics"],
+        redact_diagnostics=bool_values["redact_diagnostics"],
     )
 
 
@@ -275,6 +589,7 @@ class AppShieldConfig:
     output: OutputConfig
     android: AndroidConfig = field(default_factory=AndroidConfig)
     verification: VerificationConfig = field(default_factory=VerificationConfig)
+    data_protection: DataProtectionConfig = field(default_factory=DataProtectionConfig)
     config_source: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -316,6 +631,26 @@ class AppShieldConfig:
                 "enabled": self.verification.enabled,
                 "fail_on_check_failure": self.verification.fail_on_check_failure,
                 "checks": self.verification.checks,
+            },
+            "data_protection": {
+                "enabled": self.data_protection.enabled,
+                "selection_mode": self.data_protection.selection_mode,
+                "include_packages": self.data_protection.include_packages,
+                "include_classes": self.data_protection.include_classes,
+                "exclude_packages": self.data_protection.exclude_packages,
+                "exclude_classes": self.data_protection.exclude_classes,
+                "exclude_patterns": self.data_protection.exclude_patterns,
+                "explicit_targets": self.data_protection.explicit_targets,
+                "include_modules": self.data_protection.include_modules,
+                "exclude_modules": self.data_protection.exclude_modules,
+                "include_third_party_packages": self.data_protection.include_third_party_packages,
+                "max_string_length_bytes": self.data_protection.max_string_length_bytes,
+                "fail_on_unsupported": self.data_protection.fail_on_unsupported,
+                "fail_on_partial_coverage": self.data_protection.fail_on_partial_coverage,
+                "concat_mode": self.data_protection.concat_mode,
+                "vault_package": self.data_protection.vault_package,
+                "emit_diagnostics": self.data_protection.emit_diagnostics,
+                "redact_diagnostics": self.data_protection.redact_diagnostics,
             },
         }
 
@@ -598,6 +933,11 @@ def validate_and_parse_config(
         checks=checks,
     )
 
+    # 6. System B Data Protection configuration (optional, disabled by default)
+    data_protection_config = validate_data_protection_config(
+        raw_data.get("data_protection")
+    )
+
     return AppShieldConfig(
         version=version,
         project_name=project_name,
@@ -606,6 +946,7 @@ def validate_and_parse_config(
         output=output_config,
         android=android_config,
         verification=verification_config,
+        data_protection=data_protection_config,
         config_source=source_path,
     )
 

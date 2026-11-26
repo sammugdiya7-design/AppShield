@@ -110,7 +110,7 @@ Android is the active, first implementation platform. iOS and Windows architectu
 - **Toolchain Orchestration**: Android Gradle Plugin (AGP 8.2.2) and Google R8 (8.2.47) build execution via `GradleRunner` supporting offline builds, timeout termination, process tree kill (`taskkill`/`killpg`), and secret redaction.
 - **Isolated Staging & Source Immutability**: Ephemeral `.appshield_staging/<build_id>` workspace staging with sensitive file exclusion (`.git`, `build`, `*.jks`, `local.properties`, `.env`). Pre- and post-build SHA-256 source tree manifests enforce 100% bit-for-bit immutability on both normal and exception paths via `SandboxManager`.
 - **DEX Bytecode & Mapping Verification**: Pure-Python defensive DEX inspector (`inspect_apk_dex`) supporting string/class table extraction and synthetic DEX generation. R8 `mapping.txt` parser (`parse_r8_mapping`).
-- **Objective Verification Engine**: `VerificationEngine` with 7 empirical checks:
+- **Objective Verification Engine**: `VerificationEngine` with 7 baseline empirical checks plus optional System B `CHK-VLT-01` foundation:
   - `CHK-BLD-01` (Actual Build Completion — `VERIFIED`)
   - `CHK-APK-01` (APK Structure & DEX Validity — `VERIFIED`)
   - `CHK-SYM-01` (Dual-Evidence Symbol Renaming — `VERIFIED` direct match, `HEURISTIC` security inference)
@@ -118,16 +118,17 @@ Android is the active, first implementation platform. iOS and Windows architectu
   - `CHK-ALN-01` (4-Byte ZIP Alignment Verification — `VERIFIED`)
   - `CHK-STR-01` (String Constant Pool Heuristic Scan — `HEURISTIC`)
   - `CHK-CMP-01` (Informational Structural Inspection — `INFORMATIONAL`)
+  - `CHK-VLT-01` (System B Vault & Target Policy Verification — optional; reports `SKIPPED`/`UNSUPPORTED` in Phase B1 while string encryption is unimplemented, and verifies exact MUTF-8 DEX leak absence once `vault_applied=True`)
+- **System B — Phase B1 Data Protection Foundations**: Added opt-in `data_protection` configuration (`enabled: false` default), deterministic pre-R8 target classification & safe compatibility exclusions, strictly redacted structured diagnostics (`appshield/data_protection.py`), multi-module Android/Gradle coverage modeling, and exact DEX MUTF-8 byte helpers (`appshield/dex.py`). String encryption, runtime Vault code generation, ASM injection, numeric constant protection, and native/runtime defenses are NOT implemented in Phase B1.
 - **Signing & Credential Safety**: Environment-variable-masked keystore passwords (`apksigner --ks-pass env:VAR`, `keytool -storepass:env`), disposable test keystore generation, non-production confirmation guards, and subprocess environment stripping via `build_safe_env()`.
 - **Diagnostic Doctor & Offline Cache Inspection**: Prerequisite validation for Java 17, `JAVA_HOME`, `ANDROID_HOME`, SDK Platform 34, Build-Tools 34.0.0, `zipalign`, `apksigner`, and non-networked local Gradle cache inspection (`check_gradle_cache_dependencies`).
 - **Structured Error Handling**: Zero raw tracebacks; clean error categorization (`Operational Error`, `Configuration Error`, `Overwrite Error`) with actionable remediation hints.
 - **Automated Quality Gates**: Complete unit and integration test matrix running in Python 3.10, 3.11, and 3.12 via GitHub Actions, with pinned Ruff 0.17.4, Mypy type-checking, Bandit security scanning, and package building (`uv build`).
 
 ### Current Milestone & Repository State
-- **Phase A Local Commit**: `6db1251f40f8a729e3b0c84e6e4fc1d803dea305` ("Remediate Phase A general Android Gradle product blockers").
-- **Phase A.1 Status**: Working tree contains uncommitted Phase A.1 corrections across 14 tracked files and 1 untracked test file (`tests/test_phase_a1_verification_integrity.py`).
-- **Test Suite Results**: `371 passed, 1 warning` with `93%` statement coverage. Ruff, Mypy, Bandit, and `uv build` pass with zero errors.
-- **Fixture Integrity**: Both `tests/fixtures/sample_android_gradle_project/` and `tests/fixtures/unrelated_android_gradle_project/` are 100% clean relative to committed contents.
+- **Baseline Commit**: Local `HEAD` is `26e1f313c14e743e73ea9cb00993155964bf3d75` (parent `e4550d4` Phase A/A.1 remediation); uncommitted working tree implements System B Phase B1 foundations (config, classification, exclusions, redacted diagnostics, multi-module discovery, MUTF-8 DEX helpers, and `CHK-VLT-01` foundation) without string encryption or runtime Vault generation.
+- **Test Suite Results**: `404 passed, 1 warning` with `91%` statement coverage. Ruff, Mypy, Bandit, and `uv build` pass with zero errors.
+- **Fixture Integrity**: Both `tests/fixtures/sample_android_gradle_project/` and `tests/fixtures/unrelated_android_gradle_project/` remain unmodified relative to committed contents.
 - **Validation Reality**:
   - Live Gradle compilation and R8 obfuscation have been demonstrated **only** on the controlled Groovy fixture `sample_android_gradle_project/` (1 live build, 1 disposable-signed APK, 1 live launch on Android API 37 emulator).
   - The first offline protection attempt against `unrelated_android_gradle_project/` (Kotlin DSL `:mobile` module) failed cleanly during Gradle project configuration because Kotlin DSL runtime dependencies (`org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.20` and `kotlin-reflect:1.8.20`) were missing from the local offline Gradle cache.

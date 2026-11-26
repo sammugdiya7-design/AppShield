@@ -17,14 +17,14 @@ progress:
 See: `MEMORY.md` (root operational memory) and `.planning/PROJECT.md` (updated 2026-10-24)
 
 **Core value:** The developer's original source code and signing credentials remain completely untouched and local, while production application binaries undergo verifiable, reproducible multi-layer code protection with honest, auditable security reporting.  
-**Current focus:** Phase A.1 — Verification Integrity & Final Corrections Complete (Ready for Local Review)
+**Current focus:** System B Phase B1 Foundations Complete (Configuration, Target Classification, Exclusions, Redacted Diagnostics, Multi-Module Discovery, and `CHK-VLT-01` Foundation; Encryption Deferred to B2+)
 
 ## Current Position
 
-Phase: 4 of 7 (Android Protection Pipeline & Verification Engine — Phase A & A.1 Remediated)  
-Plan: Phase A & Phase A.1 Verification Integrity Complete  
-Status: Phase A.1 complete and locally verified (`371 passed`, `93%` coverage): hardened generalized `CHK-SYM-01` mapping consistency and build provenance checks (`mapping_sha256` & `build_started_at`), enforced mandatory-check exit semantics and `Operational Error` separation in `cmd_verify`, ordered pre-export `verify_source_integrity()` before audit/mapping/APK writes while preserving original exceptions alongside integrity violations in `SandboxManager.__exit__`, unified non-bypassable `fail_on_check_failure` policy via `evaluate_verification_policy()`, rejected `assembleAndroidTest`/test tasks, fixed custom-module `.kts` AGP detection in `doctor`, and restored clean fixture git state; live Gradle execution validated only on `sample_android_gradle_project/`  
-Last activity: 2026-11-12 — Completed Phase A.1 Verification Integrity & Final Corrections across `config.py`, `mapping.py`, `sandbox.py`, `verify.py`, `adapters/android.py`, `cli.py`, `doctor.py`, docs, and tests (`371 passed`, `93%` coverage).
+Phase: 4 of 7 + System B Phase B1 (Data Protection Foundations)  
+Plan: System B Phase B1 Complete (Analysis, Policy & Verification Foundations Only)  
+Status: Phase B1 implemented and verified offline (`404 passed`, `91%` coverage): added `DataProtectionConfig` (`enabled: false` default) in `config.py`, deterministic pre-R8 target classification/exclusions/redacted diagnostics & multi-module coverage model in `data_protection.py`, exact MUTF-8 DEX byte helpers in `dex.py`, optional `CHK-VLT-01` check in `verify.py` (honestly `SKIPPED`/`UNSUPPORTED` while `vault_applied=False`), and B1 preflight integration in `adapters/android.py` & `cli.py`. String encryption and runtime Vault code generation are NOT implemented.  
+Last activity: 2026-11-26 — Completed System B Phase B1 across `config.py`, `dex.py`, `data_protection.py`, `verify.py`, `adapters/android.py`, `cli.py`, docs, and `tests/test_system_b1_data_protection.py` (`404 passed`, `91%` coverage).
 
 Progress: [████████░░] 75%
 
@@ -85,5 +85,7 @@ None.
 ## Session Continuity
 
 Last session: 2026-11-12 22:20 IST  
-Stopped at: Completed Phase A.1 Verification Integrity & Final Corrections across code, tests, and documentation (371 tests passing locally with 93% coverage; clean ruff, mypy, bandit, and uv build).  
+- [System B Phase B1 Foundation]: Added opt-in `data_protection` configuration (`enabled: false` by default), deterministic pre-R8 target classification & safe compatibility exclusions, redacted structured diagnostics, multi-module discovery & coverage modelling (`appshield/data_protection.py`), exact DEX MUTF-8 encoding/decoding/raw extraction (`appshield/dex.py`), and `CHK-VLT-01` verification foundation (`appshield/verify.py`). String encryption and runtime Vault generation are NOT implemented in B1 (`404 passed`, `91%` coverage).
+
+Stopped at: Completed System B Phase B1 Foundations across code, tests, and documentation (`404 passed`, `91%` coverage; clean ruff, mypy, bandit, and build).  
 Resume file: None

@@ -289,10 +289,128 @@ def parse_dex_header(data: bytes) -> DexHeader:
     )
 
 
-def extract_dex_strings(data: bytes, header: DexHeader) -> list[str]:
+def mutf8_utf16_length(text: str) -> int:
+    """Return the number of UTF-16 code units represented by `text` in DEX format."""
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+def encode_mutf8(text: str) -> bytes:
     """
-    Extract all string constants from the DEX string identifier table.
-    Enforces offset bounds and null-termination limits.
+    Encode a Python string to Android DEX Modified UTF-8 (MUTF-8).
+
+    Encodes U+0000 as 0xC0 0x80 (never 0x00) and encodes supplementary characters
+    (U+10000 and above) as paired 3-byte UTF-16 surrogate sequences (CESU-8 style).
+    """
+    utf16_le = text.encode("utf-16-le", errors="surrogatepass")
+    out = bytearray()
+    for (unit,) in struct.iter_unpack("<H", utf16_le):
+        if unit == 0x0000:
+            out.append(0xC0)
+            out.append(0x80)
+        elif unit <= 0x007F:
+            out.append(unit)
+        elif unit <= 0x07FF:
+            out.append(0xC0 | (unit >> 6))
+            out.append(0x80 | (unit & 0x3F))
+        else:
+            out.append(0xE0 | (unit >> 12))
+            out.append(0x80 | ((unit >> 6) & 0x3F))
+            out.append(0x80 | (unit & 0x3F))
+    return bytes(out)
+
+
+def decode_mutf8(raw_bytes: bytes, *, errors: str = "strict") -> str:
+    """
+    Decode Android DEX Modified UTF-8 (MUTF-8) bytes into a Python string.
+
+    Args:
+        raw_bytes: Raw payload bytes from a DEX `string_data_item` (without trailing 0x00).
+        errors: 'strict' (raise DexParseError on malformed bytes), 'replace', or 'surrogatepass'.
+    """
+    if errors not in ("strict", "replace", "surrogatepass"):
+        raise ValueError(
+            f"Unsupported MUTF-8 error handler '{errors}'; expected 'strict', 'replace', or 'surrogatepass'."
+        )
+
+    code_units: list[int] = []
+    i = 0
+    n = len(raw_bytes)
+
+    def _handle_invalid(msg: str, advance: int = 1) -> int:
+        if errors == "strict":
+            raise DexParseError(msg)
+        code_units.append(0xFFFD)
+        return i + advance
+
+    while i < n:
+        b0 = raw_bytes[i]
+        if b0 == 0x00:
+            i = _handle_invalid(
+                f"Unexpected unescaped NUL byte at offset {i} in MUTF-8 payload."
+            )
+        elif b0 < 0x80:
+            code_units.append(b0)
+            i += 1
+        elif (b0 & 0xE0) == 0xC0:
+            if i + 1 >= n:
+                i = _handle_invalid(f"Truncated 2-byte MUTF-8 sequence at offset {i}.")
+                continue
+            b1 = raw_bytes[i + 1]
+            if (b1 & 0xC0) != 0x80:
+                i = _handle_invalid(
+                    f"Invalid continuation byte in 2-byte MUTF-8 sequence at offset {i}."
+                )
+                continue
+            unit = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+            if unit != 0 and unit < 0x80:
+                i = _handle_invalid(
+                    f"Overlong 2-byte MUTF-8 sequence at offset {i}.",
+                    advance=2,
+                )
+                continue
+            code_units.append(unit)
+            i += 2
+        elif (b0 & 0xF0) == 0xE0:
+            if i + 2 >= n:
+                i = _handle_invalid(f"Truncated 3-byte MUTF-8 sequence at offset {i}.")
+                continue
+            b1 = raw_bytes[i + 1]
+            b2 = raw_bytes[i + 2]
+            if (b1 & 0xC0) != 0x80 or (b2 & 0xC0) != 0x80:
+                i = _handle_invalid(
+                    f"Invalid continuation byte in 3-byte MUTF-8 sequence at offset {i}."
+                )
+                continue
+            unit = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+            if unit < 0x0800:
+                i = _handle_invalid(
+                    f"Overlong 3-byte MUTF-8 sequence at offset {i}.",
+                    advance=3,
+                )
+                continue
+            code_units.append(unit)
+            i += 3
+        else:
+            i = _handle_invalid(
+                f"Unsupported or invalid MUTF-8 lead byte 0x{b0:02X} at offset {i}."
+            )
+
+    if not code_units:
+        return ""
+
+    utf16_bytes = struct.pack(f"<{len(code_units)}H", *code_units)
+    try:
+        return utf16_bytes.decode("utf-16-le", errors=errors)
+    except UnicodeDecodeError as exc:
+        raise DexParseError(
+            f"Malformed UTF-16 surrogate pair in MUTF-8 stream: {exc}"
+        ) from exc
+
+
+def extract_dex_raw_strings(data: bytes, header: DexHeader) -> list[bytes]:
+    """
+    Extract raw Modified UTF-8 byte payloads from the DEX string identifier table.
+    Preserves exact byte sequences (without lossy decoding) and enforces bounds limits.
     """
     count = header.string_ids_size
     table_off = header.string_ids_off
@@ -305,7 +423,7 @@ def extract_dex_strings(data: bytes, header: DexHeader) -> list[str]:
             f"string_ids table out of bounds: offset {table_off} + {table_bytes_needed} bytes > file size {data_len}"
         )
 
-    strings: list[str] = []
+    raw_strings: list[bytes] = []
 
     for i in range(count):
         entry_pos = table_off + i * 4
@@ -332,12 +450,20 @@ def extract_dex_strings(data: bytes, header: DexHeader) -> list[str]:
                 f"String at index {i} exceeds max string length ({str_bytes_len} > {MAX_STRING_LENGTH_BYTES})"
             )
 
-        raw_bytes = data[str_start:null_idx]
-        # Decode as UTF-8 (handling standard Modified UTF-8 gracefully)
-        decoded = raw_bytes.decode("utf-8", errors="replace")
-        strings.append(decoded)
+        raw_strings.append(data[str_start:null_idx])
 
-    return strings
+    return raw_strings
+
+
+def extract_dex_strings(data: bytes, header: DexHeader) -> list[str]:
+    """
+    Extract all string constants from the DEX string identifier table.
+    Decodes Dalvik Modified UTF-8 while enforcing offset bounds and null-termination limits.
+    """
+    return [
+        decode_mutf8(raw_bytes, errors="replace")
+        for raw_bytes in extract_dex_raw_strings(data, header)
+    ]
 
 
 def extract_class_descriptors(
@@ -489,6 +615,44 @@ def inspect_apk_dex(apk_path: Path) -> ApkDexSummary:
     )
 
 
+def inspect_apk_dex_raw_strings(apk_path: Path) -> list[bytes]:
+    """
+    Extract exact unique raw Modified UTF-8 string payloads across all DEX files in an APK.
+    Raises DexParseError if no DEX files exist or any DEX file fails bounds parsing.
+    """
+    resolved_path = apk_path.resolve()
+    if not resolved_path.is_file():
+        raise FileNotFoundError(f"APK file not found: '{resolved_path}'")
+    if not zipfile.is_zipfile(resolved_path):
+        raise DexParseError(
+            f"File '{resolved_path.name}' is not a valid ZIP/APK archive."
+        )
+
+    seen_raw: set[bytes] = set()
+    unique_raw: list[bytes] = []
+    with zipfile.ZipFile(resolved_path, "r") as zf:
+        dex_names = sorted(
+            [
+                n
+                for n in zf.namelist()
+                if n.startswith("classes") and n.endswith(".dex")
+            ],
+            key=lambda x: (len(x), x),
+        )
+        if not dex_names:
+            raise DexParseError(
+                f"APK archive '{resolved_path.name}' contains no DEX files."
+            )
+        for name in dex_names:
+            dex_bytes = zf.read(name)
+            header = parse_dex_header(dex_bytes)
+            for item in extract_dex_raw_strings(dex_bytes, header):
+                if item not in seen_raw:
+                    seen_raw.add(item)
+                    unique_raw.append(item)
+    return unique_raw
+
+
 def class_to_descriptor(class_name: str) -> str:
     """
     Convert a Java dot-separated class name to a DEX type descriptor.
@@ -549,8 +713,8 @@ def create_synthetic_dex(
 
     # Placeholder offset until header and tables are laid out
     for s in all_strings:
-        encoded_str = s.encode("utf-8")
-        item = encode_uleb128(len(s)) + encoded_str + b"\x00"
+        encoded_str = encode_mutf8(s)
+        item = encode_uleb128(mutf8_utf16_length(s)) + encoded_str + b"\x00"
         string_offsets.append(len(string_data_bytes))
         string_data_bytes.extend(item)
 

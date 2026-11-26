@@ -328,7 +328,7 @@ AppShield is architected into six coordinated systems:
 | **FR-019** | Structured Error Handling | CLI catches adapter, Gradle, signing, DEX, mapping, and IO errors cleanly, exiting with code 1 without tracebacks. | **Implemented** |
 | **FR-020** | Overwrite Safeguards | Prevent silent destruction of existing artifacts, reports, or retained mappings without explicit `--overwrite`. | **Implemented** |
 | **FR-021** | Configurable Protection Profiles | Support `--profile standard\|enhanced\|maximum` selecting predefined hardening configurations. | **Planned** |
-| **FR-022** | Compile-Time String Encryption | Automatically transform sensitive string literals into encrypted byte arrays with runtime decryption routines. | **Planned** |
+| **FR-022** | Compile-Time String Encryption | Transform sensitive string literals into encrypted byte arrays with runtime decryption routines. Phase B1 foundation implemented (`data_protection` config, target classifier, safe exclusions, redacted diagnostics, multi-module coverage model, MUTF-8 DEX helpers, `CHK-VLT-01`); string encryption and runtime Vault generation are NOT yet implemented. | **Partially Implemented** |
 | **FR-023** | Encrypted Asset Vaulting | Encrypt selected asset files in `assets/` and provide a streaming in-memory native decryption layer. | **Planned** |
 | **FR-024** | Selective Native C++ Compilation | Automatically package security-critical validation logic into compiled native shared libraries (`.so`). | **Planned** |
 | **FR-025** | Anti-Debugging Runtime Monitor | Inject runtime checks detecting JDWP debuggers, `ptrace` attachment, and `TracerPid` changes. | **Planned** |
@@ -472,7 +472,7 @@ AppShield enforces a precise local-first operational and network policy:
 |   [Active]   Multi-project validation across Groovy and Kotlin DSL projects     |
 |                                                                                 |
 | MILESTONE 2: ADVANCED CODE & STRING PROTECTION                                  |
-|   [Planned]  Compile-time string encryption vault; control-flow obfuscation     |
+|   [Active]   System B Phase B1 foundation (config/classifier/CHK-VLT-01); Vault encryption & control-flow planned |
 |                                                                                 |
 | MILESTONE 3: NATIVE HARDENING & ASSET SHIELD                                    |
 |   [Planned]  Selective JNI/C++ logic compilation; encrypted asset storage       |

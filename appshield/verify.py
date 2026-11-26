@@ -16,14 +16,29 @@ from pathlib import Path
 from typing import Any, Literal
 
 from appshield.config import (
+    CANONICAL_VERIFICATION_CHECKS,
     CHECK_KEY_TO_ID,
     MANDATORY_ACCEPTANCE_CHECK_IDS,
+    MAX_DEX_MUTF8_STRING_BYTES,
+    SUPPORTED_SELECTION_MODES,
+    DataProtectionConfig,
     OverwriteError,
     SigningConfig,
     VerificationConfig,
     validate_verification_checks,
 )
-from appshield.dex import ApkDexSummary, DexError, class_to_descriptor, inspect_apk_dex
+from appshield.data_protection import (
+    DataProtectionAnalysisReport,
+    redact_diagnostic_text,
+)
+from appshield.dex import (
+    ApkDexSummary,
+    DexError,
+    class_to_descriptor,
+    encode_mutf8,
+    inspect_apk_dex,
+    inspect_apk_dex_raw_strings,
+)
 from appshield.gradle import GradleBuildResult
 from appshield.mapping import MappingParseError, R8MappingSummary, parse_r8_mapping
 from appshield.signing import (
@@ -1223,6 +1238,323 @@ class VerificationEngine:
             },
         )
 
+    def check_vlt_01(
+        self,
+        apk_path: Path | None,
+        data_protection_config: DataProtectionConfig | None = None,
+        protection_analysis: DataProtectionAnalysisReport | None = None,
+        *,
+        vault_applied: bool = False,
+        protected_target_literals: list[str] | None = None,
+    ) -> ObjectiveCheckResult:
+        """
+        CHK-VLT-01: System B Data Protection Configuration, Coverage, Exclusion,
+        Redacted Diagnostics, and Exact MUTF-8 Vault Verification Foundation.
+        """
+        proves = (
+            "Verifies System B configuration invariants, multi-module coverage completeness, "
+            "diagnostic redaction, and (when a Vault transform is applied) absence of exact "
+            "MUTF-8 bytes and substring fragments of protected targets across all DEX string pools."
+        )
+        does_not_prove = (
+            "When 'vault_applied=False' (Phase B1 foundation), does NOT prove that string "
+            "literals were encrypted or removed from DEX; runtime Vault decryption is not "
+            "implemented in B1."
+        )
+
+        # 1. Configuration validation gate
+        if data_protection_config is not None:
+            cfg_errors: list[str] = []
+            if data_protection_config.selection_mode not in SUPPORTED_SELECTION_MODES:
+                cfg_errors.append(
+                    f"Unsupported selection_mode '{data_protection_config.selection_mode}'."
+                )
+            if (
+                data_protection_config.max_string_length_bytes < 1
+                or data_protection_config.max_string_length_bytes
+                > MAX_DEX_MUTF8_STRING_BYTES
+            ):
+                cfg_errors.append(
+                    f"max_string_length_bytes ({data_protection_config.max_string_length_bytes}) out of bounds [1..{MAX_DEX_MUTF8_STRING_BYTES}]."
+                )
+            if not data_protection_config.redact_diagnostics:
+                cfg_errors.append(
+                    "redact_diagnostics must remain true to prevent secret leakage."
+                )
+            if cfg_errors:
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric="Invalid data_protection configuration: "
+                    + "; ".join(cfg_errors),
+                    details={
+                        "config_errors": cfg_errors,
+                        "vault_applied": vault_applied,
+                    },
+                    recommendation="Correct the 'data_protection' configuration settings before proceeding.",
+                )
+
+            if not data_protection_config.enabled and not vault_applied:
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="UNSUPPORTED",
+                    status="SKIPPED",
+                    what_it_proves="System B data protection is disabled by configuration.",
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric="System B data protection disabled ('data_protection.enabled: false').",
+                    details={
+                        "data_protection_enabled": False,
+                        "vault_applied": False,
+                    },
+                    recommendation="Set 'data_protection.enabled: true' to activate Phase B1 target classification.",
+                )
+
+        # 2. Analysis, diagnostic redaction, and multi-module coverage checks
+        analysis_dict: dict[str, Any] = {}
+        sensitive_check_literals = [
+            lit for lit in (protected_target_literals or []) if len(lit) >= 4
+        ]
+        if protection_analysis is not None:
+            analysis_dict = protection_analysis.to_redacted_dict()
+            serialized_analysis = json.dumps(analysis_dict, ensure_ascii=False)
+            for sensitive_lit in sensitive_check_literals:
+                if sensitive_lit in serialized_analysis:
+                    return ObjectiveCheckResult(
+                        check_id="CHK-VLT-01",
+                        name="System B Vault & Target Policy Verification",
+                        category="data_protection",
+                        outcome="FAILED",
+                        status="FAIL",
+                        what_it_proves=proves,
+                        what_it_does_not_prove=does_not_prove,
+                        observed_metric="Diagnostic redaction invariant violated: plaintext target detected in diagnostics.",
+                        details={"redaction_violation": True},
+                        recommendation="Ensure target literals are scrubbed from diagnostics before export.",
+                    )
+
+            if protection_analysis.discovery.coverage_status == "none":
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=(
+                        "Multi-module instrumentation coverage is 'none': "
+                        + redact_diagnostic_text(
+                            "; ".join(protection_analysis.discovery.coverage_notes)
+                            or "no active Android application module covered.",
+                            protected_target_literals,
+                        )
+                    ),
+                    details={
+                        "vault_applied": vault_applied,
+                        "analysis": analysis_dict,
+                    },
+                    recommendation="Include an Android application module in 'data_protection.include_modules'.",
+                )
+
+            if protection_analysis.has_blocking_unsupported:
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=(
+                        f"Data protection preflight blocked build: {protection_analysis.unsupported_targets_count} "
+                        "unsupported construct(s) encountered with 'fail_on_unsupported: true'."
+                    ),
+                    details={
+                        "vault_applied": vault_applied,
+                        "analysis": analysis_dict,
+                    },
+                    recommendation="Refactor or explicitly exclude unsupported string patterns, or set 'fail_on_unsupported: false'.",
+                )
+
+        # 3. Honest B1 barrier: never mark encryption passed when vault_applied=False
+        if not vault_applied:
+            if protection_analysis is not None:
+                cov = protection_analysis.discovery.coverage_status
+                metric = (
+                    f"Phase B1 preflight only (string encryption NOT implemented): "
+                    f"{protection_analysis.eligible_targets_count} eligible, "
+                    f"{protection_analysis.excluded_targets_count} excluded, "
+                    f"{protection_analysis.unsupported_targets_count} unsupported "
+                    f"(module_coverage={cov}, duplicate_vault_risk={protection_analysis.discovery.duplicate_vault_risk})"
+                )
+            else:
+                metric = "Phase B1 foundation active; runtime Vault encryption not applied in B1."
+            return ObjectiveCheckResult(
+                check_id="CHK-VLT-01",
+                name="System B Vault & Target Policy Verification",
+                category="data_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=(
+                    "Phase B1 configuration, deterministic target classification, redacted diagnostics, "
+                    "and multi-module coverage checks completed cleanly."
+                ),
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=metric,
+                details={
+                    "vault_implemented": False,
+                    "vault_applied": False,
+                    "analysis": analysis_dict,
+                },
+                recommendation="String encryption and runtime Vault generation will be verified in a future System B phase.",
+            )
+
+        # 4. Future Vault Verification Path (when vault_applied=True)
+        if apk_path is None or not apk_path.is_file():
+            return ObjectiveCheckResult(
+                check_id="CHK-VLT-01",
+                name="System B Vault & Target Policy Verification",
+                category="data_protection",
+                outcome="UNSUPPORTED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="APK artifact unavailable for exact MUTF-8 DEX string verification.",
+                details={"vault_applied": True, "analysis": analysis_dict},
+                recommendation="Provide a valid built APK artifact for CHK-VLT-01 verification.",
+            )
+
+        if protection_analysis is not None:
+            if protection_analysis.discovery.coverage_status != "complete":
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=(
+                        f"Vault completeness check failed: multi-module coverage is "
+                        f"'{protection_analysis.discovery.coverage_status}' "
+                        f"(uncovered={protection_analysis.discovery.uncovered_modules})."
+                    ),
+                    details={"vault_applied": True, "analysis": analysis_dict},
+                    recommendation="Ensure full module instrumentation scope across app and library modules.",
+                )
+            if protection_analysis.discovery.duplicate_vault_risk:
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric="Vault collision check failed: duplicate Vault class generation risk across modules.",
+                    details={"vault_applied": True, "analysis": analysis_dict},
+                    recommendation="Use centralized InstrumentationScope.ALL on base :app or distinct per-module Vault namespaces.",
+                )
+
+        targets = [t for t in (protected_target_literals or []) if t != ""]
+        try:
+            raw_dex_strings = inspect_apk_dex_raw_strings(apk_path)
+            dex_summary = inspect_apk_dex(apk_path)
+        except (DexError, FileNotFoundError, OSError) as exc:
+            safe_err = redact_diagnostic_text(str(exc), protected_target_literals)
+            return ObjectiveCheckResult(
+                check_id="CHK-VLT-01",
+                name="System B Vault & Target Policy Verification",
+                category="data_protection",
+                outcome="UNSUPPORTED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=f"DEX string pool extraction failed during Vault check: {safe_err}",
+                details={"vault_applied": True, "analysis": analysis_dict},
+            )
+
+        descriptor_bytes = {
+            encode_mutf8(desc) for desc in dex_summary.unique_class_descriptors
+        }
+        non_descriptor_raw = [
+            raw for raw in raw_dex_strings if raw not in descriptor_bytes
+        ]
+
+        leaks: list[dict[str, Any]] = []
+        for idx, target in enumerate(targets):
+            target_mutf8 = encode_mutf8(target)
+            target_fp = hashlib.sha256(
+                f"{idx}:{target}".encode("utf-8", errors="surrogatepass")
+            ).hexdigest()[:12]
+            exact_hit = any(raw == target_mutf8 for raw in non_descriptor_raw)
+            fragment_hit = len(target_mutf8) >= 4 and any(
+                target_mutf8 in raw for raw in non_descriptor_raw
+            )
+            if exact_hit or fragment_hit:
+                leaks.append(
+                    {
+                        "target_fingerprint": target_fp,
+                        "byte_length": len(target_mutf8),
+                        "match_type": "exact" if exact_hit else "substring_fragment",
+                    }
+                )
+
+        if leaks:
+            return ObjectiveCheckResult(
+                check_id="CHK-VLT-01",
+                name="System B Vault & Target Policy Verification",
+                category="data_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=(
+                    f"Vault plaintext leak check FAILED: {len(leaks)} protected target literal(s) "
+                    f"remained recoverable in DEX string pools (values redacted)."
+                ),
+                details={
+                    "vault_applied": True,
+                    "targets_checked": len(targets),
+                    "leaks_detected_count": len(leaks),
+                    "leaks": leaks,
+                    "dex_files_inspected": dex_summary.dex_files_count,
+                    "analysis": analysis_dict,
+                },
+                recommendation="Investigate excluded call sites, multi-module scope, or duplicate constant pools.",
+            )
+
+        return ObjectiveCheckResult(
+            check_id="CHK-VLT-01",
+            name="System B Vault & Target Policy Verification",
+            category="data_protection",
+            outcome="VERIFIED",
+            status="PASS",
+            what_it_proves=proves,
+            what_it_does_not_prove=(
+                "Does NOT prove cryptographic strength of runtime key derivation or prevent dynamic runtime "
+                "memory extraction on rooted/debugged devices."
+            ),
+            observed_metric=(
+                f"Verified 0 plaintext MUTF-8 matches or substring fragments across {len(targets)} "
+                f"protected target(s) in {dex_summary.dex_files_count} DEX file(s)."
+            ),
+            details={
+                "vault_applied": True,
+                "targets_checked": len(targets),
+                "leaks_detected_count": 0,
+                "dex_files_inspected": dex_summary.dex_files_count,
+                "analysis": analysis_dict,
+            },
+        )
+
     def _build_disabled_check_result(
         self,
         check_id: str,
@@ -1272,6 +1604,10 @@ class VerificationEngine:
         expected_entry_points: list[str] | None = None,
         build_id: str | None = None,
         verification_config: VerificationConfig | None = None,
+        data_protection_config: DataProtectionConfig | None = None,
+        protection_analysis: DataProtectionAnalysisReport | None = None,
+        vault_applied: bool = False,
+        protected_target_literals: list[str] | None = None,
     ) -> VerificationReport:
         """
         Execute configured empirical verification checks and generate a structured audit report.
@@ -1290,7 +1626,9 @@ class VerificationEngine:
                 else set()
             )
         else:
-            enabled_check_ids = set(CHECK_KEY_TO_ID.values())
+            enabled_check_ids = {
+                CHECK_KEY_TO_ID[k] for k in CANONICAL_VERIFICATION_CHECKS
+            }
 
         # Compute file SHA-256 and size
         if resolved_apk.is_file():
@@ -1513,6 +1851,30 @@ class VerificationEngine:
                 False,
             ),
         ]
+
+        if (
+            "CHK-VLT-01" in enabled_check_ids
+            or (data_protection_config is not None and data_protection_config.enabled)
+            or vault_applied
+        ):
+            checks.append(
+                self.check_vlt_01(
+                    resolved_apk if resolved_apk.is_file() else None,
+                    data_protection_config=data_protection_config,
+                    protection_analysis=protection_analysis,
+                    vault_applied=vault_applied,
+                    protected_target_literals=protected_target_literals,
+                )
+                if verification_enabled
+                else self._build_disabled_check_result(
+                    "CHK-VLT-01",
+                    "System B Vault & Target Policy Verification",
+                    "data_protection",
+                    "vault_verification",
+                    verification_enabled,
+                    False,
+                )
+            )
 
         summary_counts: dict[str, int] = {
             "total_checks": len(checks),

@@ -12,6 +12,7 @@ import re
 import shutil
 import time
 from pathlib import Path
+from typing import Any
 
 from appshield.adapters.base import (
     AdapterError,
@@ -28,6 +29,10 @@ from appshield.config import (
     SigningConfig,
     validate_android_release_task,
     validate_output_destination,
+)
+from appshield.data_protection import (
+    DataProtectionAnalysisReport,
+    analyze_project_string_targets,
 )
 from appshield.dex import DexError
 from appshield.doctor import run_doctor_checks
@@ -846,6 +851,28 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 metadata={"error_type": "SigningConfigurationError"},
             )
 
+        # 1c. System B Phase B1 preflight analysis (configuration, targets, multi-module coverage)
+        dp_analysis: DataProtectionAnalysisReport | None = None
+        if config.data_protection.enabled:
+            dp_analysis = analyze_project_string_targets(
+                config.input.project_dir,
+                config.data_protection,
+            )
+            if dp_analysis.has_blocking_unsupported:
+                return ProtectionResult(
+                    success=False,
+                    protected_artifact_path=None,
+                    logs=[dp_analysis.summary_message],
+                    error_message=(
+                        f"Data protection preflight failed: {dp_analysis.unsupported_targets_count} "
+                        "unsupported construct(s) detected with 'data_protection.fail_on_unsupported: true'."
+                    ),
+                    metadata={
+                        "error_type": "UnsupportedDataProtectionPattern",
+                        "data_protection_analysis": dp_analysis.to_redacted_dict(),
+                    },
+                )
+
         # 2. Check prerequisites if running with default runner
         if runner is None:
             checks = self.check_prerequisites(config.input.project_dir)
@@ -918,6 +945,8 @@ class AndroidPipelineAdapter(PlatformAdapter):
         logs: list[str] = [
             "Starting Android Gradle protection pipeline in isolated staging sandbox."
         ]
+        if dp_analysis is not None:
+            logs.append(dp_analysis.summary_message)
 
         secrets_to_redact: list[str] = []
         for env_name in (
@@ -1104,6 +1133,9 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     expected_entry_points=entries,
                     build_id=provenance_meta.get("build_id"),
                     verification_config=config.verification,
+                    data_protection_config=config.data_protection,
+                    protection_analysis=dp_analysis,
+                    vault_applied=False,
                 )
 
                 # 12. Verify original source tree immutability BEFORE publishing ANY output, mapping, or report
@@ -1163,6 +1195,20 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 )
                 is_acceptable = verification_report.is_verified_protected
                 exported_path = None
+                base_outcome_meta: dict[str, Any] = {
+                    "signature_type": signing_res.signature_type,
+                    "is_aligned": str(signing_res.is_aligned),
+                    "r8_mapping_found": "True",
+                    "r8_mapping_path": str(mapping_file),
+                    "verification_status": verification_report.verification_status,
+                    "policy_status": policy.status_label,
+                    "is_simulated": "False",
+                }
+                if dp_analysis is not None:
+                    base_outcome_meta["data_protection_analysis"] = (
+                        dp_analysis.to_redacted_dict()
+                    )
+
                 if is_acceptable:
                     if mapping_out is not None:
                         mapping_out_path = mapping_out.resolve()
@@ -1197,14 +1243,8 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         logs=logs,
                         error_message=None,
                         metadata={
-                            "signature_type": signing_res.signature_type,
-                            "is_aligned": str(signing_res.is_aligned),
-                            "r8_mapping_found": "True",
-                            "r8_mapping_path": str(mapping_file),
+                            **base_outcome_meta,
                             "is_verified_protected": "True",
-                            "verification_status": verification_report.verification_status,
-                            "policy_status": policy.status_label,
-                            "is_simulated": "False",
                         },
                         verification_report=verification_report,
                         audit_report_path=audit_report_dest,
@@ -1219,14 +1259,8 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     logs=logs,
                     error_message=None if cmd_succeeded else policy.message,
                     metadata={
-                        "signature_type": signing_res.signature_type,
-                        "is_aligned": str(signing_res.is_aligned),
-                        "r8_mapping_found": "True",
-                        "r8_mapping_path": str(mapping_file),
+                        **base_outcome_meta,
                         "is_verified_protected": "False",
-                        "verification_status": verification_report.verification_status,
-                        "policy_status": policy.status_label,
-                        "is_simulated": "False",
                     },
                     verification_report=verification_report,
                     audit_report_path=audit_report_dest,

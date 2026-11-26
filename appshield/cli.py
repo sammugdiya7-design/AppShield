@@ -16,6 +16,7 @@ from appshield.config import (
     ConfigError,
     ConfigNotFoundError,
     ConfigValidationError,
+    DataProtectionConfig,
     OverwriteError,
     VerificationConfig,
     load_config,
@@ -503,11 +504,13 @@ def cmd_verify(
     project_name = "AppShieldProject"
     signing_config = None
     verification_config: VerificationConfig | None = None
+    data_protection_config: DataProtectionConfig | None = None
     if config_path is not None:
         try:
             cfg = load_config(config_path)
             project_name = cfg.project_name
             verification_config = cfg.verification
+            data_protection_config = cfg.data_protection
             if cfg.platform == "android" and cfg.android:
                 signing_config = cfg.android.signing
         except ConfigError as e:
@@ -523,6 +526,7 @@ def cmd_verify(
             build_result=None,
             is_real_build=True,
             verification_config=verification_config,
+            data_protection_config=data_protection_config,
         )
     except (
         AppShieldError,
