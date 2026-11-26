@@ -84,8 +84,8 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-11-12 22:20 IST  
-- [System B Phase B1 Foundation]: Added opt-in `data_protection` configuration (`enabled: false` by default), deterministic pre-R8 target classification & safe compatibility exclusions, redacted structured diagnostics, multi-module discovery & coverage modelling (`appshield/data_protection.py`), exact DEX MUTF-8 encoding/decoding/raw extraction (`appshield/dex.py`), and `CHK-VLT-01` verification foundation (`appshield/verify.py`). String encryption and runtime Vault generation are NOT implemented in B1 (`404 passed`, `91%` coverage).
+Last session: 2026-11-26  
+- [System B Part 1 (B1 Remediation + Cryptographic Vault + ASM + AGP + CHK-VLT-01)]: Remediated B1 audit findings, implemented real AES-256-GCM Java 8 runtime Vault (`VaultRuntimeTemplate` / `VaultClassGenerator` / `VaultCryptoEngine`), OW2 ASM 9.2 pre-R8 transformer (`AppShieldBytecodeEngine`), AGP 8.2+ `ScopedArtifacts` registrar (`AppShieldTransformTask` / `AppShieldInitRegistrar` / `appshield/vault_engine.py`), and upgraded `CHK-VLT-01` Dalvik opcode/R8-mapping/multidex DEX verification (`419 passed`, `91%` coverage). Live Gradle + Android ART runtime validation of Vault APKs deferred to Part 2.
 
 Stopped at: Completed System B Part 1 implementation, JVM 17/ASM/DEX tests, static gates, and documentation (`419 passed`, `91%` coverage; clean ruff, mypy, bandit, offline build).
 Resume file: None
