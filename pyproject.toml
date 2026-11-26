@@ -33,6 +33,9 @@ appshield = "appshield.cli:main"
 [tool.setuptools.packages.find]
 include = ["appshield*"]
 
+[tool.setuptools.package-data]
+appshield = ["java/**/*.java"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

@@ -7,6 +7,7 @@ toolchain prerequisite discovery, and safe R8 rule staging for Android Gradle pr
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import re
 import shutil
@@ -32,7 +33,9 @@ from appshield.config import (
 )
 from appshield.data_protection import (
     DataProtectionAnalysisReport,
+    DataProtectionError,
     analyze_project_string_targets,
+    redact_diagnostic_text,
 )
 from appshield.dex import DexError
 from appshield.doctor import run_doctor_checks
@@ -54,6 +57,16 @@ from appshield.sandbox import (
     compute_file_sha256,
 )
 from appshield.signing import SigningError, align_and_sign_apk
+from appshield.vault_engine import (
+    VaultTransformLedger,
+    build_agp_transform_jar,
+    build_transform_policy_payload,
+    build_vault_core_jar,
+    find_jdk17_toolchain,
+    find_offline_agp_jars,
+    generate_gradle_init_script,
+    load_vault_ledger,
+)
 from appshield.verify import (
     VerificationEngine,
     evaluate_verification_policy,
@@ -851,7 +864,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 metadata={"error_type": "SigningConfigurationError"},
             )
 
-        # 1c. System B Phase B1 preflight analysis (configuration, targets, multi-module coverage)
+        # 1c. System B preflight analysis (configuration, targets, multi-module coverage)
         dp_analysis: DataProtectionAnalysisReport | None = None
         if config.data_protection.enabled:
             dp_analysis = analyze_project_string_targets(
@@ -869,6 +882,49 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     ),
                     metadata={
                         "error_type": "UnsupportedDataProtectionPattern",
+                        "data_protection_analysis": dp_analysis.to_redacted_dict(),
+                    },
+                )
+            if dp_analysis.has_blocking_partial_coverage:
+                return ProtectionResult(
+                    success=False,
+                    protected_artifact_path=None,
+                    logs=[dp_analysis.summary_message],
+                    error_message=(
+                        f"Data protection preflight failed: module instrumentation coverage is "
+                        f"'{dp_analysis.discovery.coverage_status}' with "
+                        "'data_protection.fail_on_partial_coverage: true'."
+                    ),
+                    metadata={
+                        "error_type": "PartialDataProtectionCoverage",
+                        "data_protection_analysis": dp_analysis.to_redacted_dict(),
+                    },
+                )
+            if dp_analysis.discovery.coverage_status == "none":
+                return ProtectionResult(
+                    success=False,
+                    protected_artifact_path=None,
+                    logs=[dp_analysis.summary_message],
+                    error_message=(
+                        "Data protection preflight failed: no Android application module covered "
+                        "(coverage_status='none')."
+                    ),
+                    metadata={
+                        "error_type": "NoCoveredAppModule",
+                        "data_protection_analysis": dp_analysis.to_redacted_dict(),
+                    },
+                )
+            if dp_analysis.discovery.duplicate_vault_risk:
+                return ProtectionResult(
+                    success=False,
+                    protected_artifact_path=None,
+                    logs=[dp_analysis.summary_message],
+                    error_message=(
+                        "Data protection preflight failed: duplicate Vault generation risk detected: "
+                        + (dp_analysis.discovery.duplicate_vault_risk_reason or "")
+                    ),
+                    metadata={
+                        "error_type": "DuplicateVaultRisk",
                         "data_protection_analysis": dp_analysis.to_redacted_dict(),
                     },
                 )
@@ -949,6 +1005,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
             logs.append(dp_analysis.summary_message)
 
         secrets_to_redact: list[str] = []
+        vault_ledger: VaultTransformLedger | None = None
         for env_name in (
             config.android.signing.keystore_password_env,
             config.android.signing.key_password_env,
@@ -979,6 +1036,59 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     f"Injected AppShield R8 protection rules into '{staged_rules_file.name}'"
                 )
 
+                # 6b. Stage System B pre-R8 AES-256-GCM Vault & AGP ScopedArtifacts plugin if enabled
+                extra_gradle_args: list[str] = []
+                extra_gradle_env: dict[str, str] | None = None
+                vault_ledger_file: Path | None = None
+                if config.data_protection.enabled and dp_analysis is not None:
+                    sysb_dir = staging_dir / ".appshield_system_b"
+                    sysb_dir.mkdir(parents=True, exist_ok=True)
+                    jdk17 = find_jdk17_toolchain()
+                    agp_jars = find_offline_agp_jars()
+                    core_jar = build_vault_core_jar(
+                        sysb_dir / "appshield-vault-core.jar",
+                        jdk_home_override=jdk17.java_home,
+                        work_dir=sysb_dir / "_core_work",
+                    )
+                    agp_plugin_jar = build_agp_transform_jar(
+                        sysb_dir / "appshield-agp-plugin.jar",
+                        core_jar,
+                        jdk_home_override=jdk17.java_home,
+                        work_dir=sysb_dir / "_agp_work",
+                    )
+                    policy_payload = build_transform_policy_payload(
+                        config.data_protection,
+                        module_discovery=dp_analysis.discovery,
+                    )
+                    policy_file = sysb_dir / "policy.json"
+                    policy_file.write_text(
+                        json.dumps(policy_payload, indent=2),
+                        encoding="utf-8",
+                    )
+                    vault_ledger_file = sysb_dir / "appshield_vault_targets.json"
+                    init_script_file = sysb_dir / "appshield_vault_init.gradle"
+                    init_script_text = generate_gradle_init_script(
+                        core_jar=core_jar,
+                        agp_plugin_jar=agp_plugin_jar,
+                        asm_jars=agp_jars.asm_jars,
+                        policy_file=policy_file,
+                        ledger_out_file=vault_ledger_file,
+                        target_variant=config.android.build_variant,
+                        module_discovery=dp_analysis.discovery,
+                        dp_cfg=config.data_protection,
+                    )
+                    init_script_file.write_text(init_script_text, encoding="utf-8")
+                    extra_gradle_args = [
+                        "--init-script",
+                        str(init_script_file.resolve()),
+                    ]
+                    extra_gradle_env = {"JAVA_HOME": str(jdk17.java_home)}
+                    logs.append(
+                        f"Staged System B pre-R8 Vault transformer + AGP ScopedArtifacts "
+                        f"init-script (scope={dp_analysis.discovery.expected_instrumentation_scope}, "
+                        f"agp_owner={dp_analysis.discovery.agp_ownership_scope})."
+                    )
+
                 # 7. Execute Gradle build inside staging sandbox
                 if runner is not None:
                     active_runner = runner
@@ -1003,7 +1113,14 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     )
 
                 build_started_at = time.time()
-                build_res = active_runner.run_task(config.android.gradle_task)
+                if extra_gradle_args:
+                    build_res = active_runner.run_task(
+                        config.android.gradle_task,
+                        extra_args=extra_gradle_args,
+                        extra_env=extra_gradle_env,
+                    )
+                else:
+                    build_res = active_runner.run_task(config.android.gradle_task)
                 if not build_res.success:
                     err_diag = redact_secrets(
                         build_res.stderr or build_res.stdout or "Unknown build error",
@@ -1112,7 +1229,26 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     metadata=provenance_meta,
                 )
 
-                # 11. Execute configured empirical verification checks
+                # 11. Load ephemeral System B Vault ledger (if enabled) & execute empirical checks
+                vault_ledger = None
+                transform_expected = bool(config.data_protection.enabled)
+                if (
+                    transform_expected
+                    and vault_ledger_file is not None
+                    and vault_ledger_file.is_file()
+                ):
+                    vault_ledger = load_vault_ledger(vault_ledger_file)
+                    logs.append(
+                        f"Loaded System B Vault ledger: entries={vault_ledger.entries_count}, "
+                        f"calls={vault_ledger.transformed_calls_count}, "
+                        f"classes_transformed={vault_ledger.classes_transformed_count}."
+                    )
+                elif transform_expected:
+                    logs.append(
+                        "WARNING: Expected System B Vault ledger (appshield_vault_targets.json) "
+                        "was not produced during Gradle build."
+                    )
+
                 engine = VerificationEngine(project_name=config.project_name)
                 if expected_entry_points is not None:
                     entries = expected_entry_points
@@ -1135,7 +1271,13 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     verification_config=config.verification,
                     data_protection_config=config.data_protection,
                     protection_analysis=dp_analysis,
-                    vault_applied=False,
+                    vault_applied=(
+                        vault_ledger.vault_applied
+                        if vault_ledger is not None
+                        else False
+                    ),
+                    vault_ledger=vault_ledger,
+                    transform_expected=transform_expected,
                 )
 
                 # 12. Verify original source tree immutability BEFORE publishing ANY output, mapping, or report
@@ -1207,6 +1349,10 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 if dp_analysis is not None:
                     base_outcome_meta["data_protection_analysis"] = (
                         dp_analysis.to_redacted_dict()
+                    )
+                if vault_ledger is not None:
+                    base_outcome_meta["system_b_vault"] = (
+                        vault_ledger.to_redacted_summary()
                     )
 
                 if is_acceptable:
@@ -1324,6 +1470,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 },
             )
         except (
+            DataProtectionError,
             GradleError,
             SigningError,
             AdapterError,
@@ -1333,7 +1480,13 @@ class AndroidPipelineAdapter(PlatformAdapter):
             ConfigValidationError,
             OSError,
         ) as e:
-            err_msg = redact_secrets(str(e), secrets_to_redact)
+            sensitive_dp = list(secrets_to_redact)
+            if vault_ledger is not None:
+                sensitive_dp.extend(vault_ledger.targets_plaintext)
+            err_msg = redact_diagnostic_text(
+                redact_secrets(str(e), secrets_to_redact),
+                sensitive_dp,
+            )
             if sandbox.integrity_violation is not None:
                 err_msg += f"\nSource integrity violation detected: {sandbox.integrity_violation}"
                 logs.append(

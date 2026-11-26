@@ -114,6 +114,15 @@ def _create_android_project(
     (app_dir / "src" / "main" / "kotlin" / "com" / "acme" / "app").mkdir(
         parents=True, exist_ok=True
     )
+    app_deps: list[str] = []
+    if with_core_library:
+        app_deps.append('    implementation(project(":core"))')
+    if with_jvm_module:
+        app_deps.append('    implementation(project(":shared_jvm"))')
+    deps_block = (
+        "\ndependencies {\n" + "\n".join(app_deps) + "\n}\n" if app_deps else ""
+    )
+
     (app_dir / "build.gradle.kts").write_text(
         f"""plugins {{
     {app_plugin_block}
@@ -134,13 +143,11 @@ android {{
             )
         }}
     }}
-}}
+}}{deps_block}
 """,
         encoding="utf-8",
     )
-    (app_dir / "proguard-rules.pro").write_text(
-        "# App R8 rules\n", encoding="utf-8"
-    )
+    (app_dir / "proguard-rules.pro").write_text("# App R8 rules\n", encoding="utf-8")
     (app_dir / "src" / "main" / "AndroidManifest.xml").write_text(
         """<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.acme.app">
     <application>
@@ -196,11 +203,18 @@ class VaultSample {
             parents=True, exist_ok=True
         )
         (core_dir / "build.gradle.kts").write_text(
-            f"plugins {{\n    {lib_plugin_block}\n    id(\"org.jetbrains.kotlin.android\")\n}}\n",
+            f'plugins {{\n    {lib_plugin_block}\n    id("org.jetbrains.kotlin.android")\n}}\n',
             encoding="utf-8",
         )
         (
-            core_dir / "src" / "main" / "kotlin" / "com" / "acme" / "core" / "CoreKeys.kt"
+            core_dir
+            / "src"
+            / "main"
+            / "kotlin"
+            / "com"
+            / "acme"
+            / "core"
+            / "CoreKeys.kt"
         ).write_text(
             'package com.acme.core\nclass CoreKeys {\n    val coreKey = "CORE_B1_TOKEN_001"\n}\n',
             encoding="utf-8",
@@ -215,7 +229,14 @@ class VaultSample {
             f"plugins {{\n    {dyn_plugin_block}\n}}\n", encoding="utf-8"
         )
         (
-            feat_dir / "src" / "main" / "java" / "com" / "acme" / "pay" / "PayModule.java"
+            feat_dir
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "acme"
+            / "pay"
+            / "PayModule.java"
         ).write_text(
             'package com.acme.pay;\npublic class PayModule { String p = "PAY_B1_KEY"; }\n',
             encoding="utf-8",
@@ -230,7 +251,14 @@ class VaultSample {
             'plugins {\n    kotlin("jvm")\n}\n', encoding="utf-8"
         )
         (
-            jvm_dir / "src" / "main" / "kotlin" / "com" / "acme" / "shared" / "Shared.kt"
+            jvm_dir
+            / "src"
+            / "main"
+            / "kotlin"
+            / "com"
+            / "acme"
+            / "shared"
+            / "Shared.kt"
         ).write_text(
             'package com.acme.shared\nobject Shared { val id = "SHARED_ID" }\n',
             encoding="utf-8",
@@ -369,10 +397,10 @@ platform: android
 input:
   project_dir: "{proj.as_posix()}"
 output:
-  dir: "{(tmp_path / 'out').as_posix()}"
+  dir: "{(tmp_path / "out").as_posix()}"
 data_protection:
   enabled: true
-  selection_mode: all_app_classes
+  selection_mode: explicit
   include_packages:
     - com.acme.app
   exclude_packages:
@@ -408,7 +436,7 @@ verification:
 
     loaded = load_config(cfg_file)
     assert loaded.data_protection.enabled is True
-    assert loaded.data_protection.selection_mode == "all_app_classes"
+    assert loaded.data_protection.selection_mode == "explicit"
     assert loaded.data_protection.include_packages == ["com.acme.app"]
     assert loaded.data_protection.exclude_packages == ["com.acme.generated"]
     assert loaded.data_protection.exclude_classes == ["com.acme.app.PublicStrings"]
@@ -437,6 +465,20 @@ verification:
         ({"include_packages": ["com/acme/bad"]}, "dot-separated"),
         ({"include_classes": ["   "]}, "empty"),
         ({"include_modules": ["not valid module"]}, "Gradle module paths"),
+        (
+            {"selection_mode": "all_app_classes", "include_packages": ["com.acme.app"]},
+            "Configuration conflict",
+        ),
+        (
+            {
+                "selection_mode": "all_app_classes",
+                "explicit_targets": ["com.acme.app.Keys#TOKEN"],
+            },
+            "Configuration conflict",
+        ),
+        ({"concat_mode": "magic"}, "concat_mode"),
+        ({"vault_package": "android.security.v"}, "vault_package"),
+        ({"fail_on_partial_coverage": "yes"}, "boolean"),
     ],
 )
 def test_data_protection_config_validation_rejects_invalid_inputs(
@@ -484,7 +526,9 @@ def test_mutf8_strict_rejects_corrupt_bytes() -> None:
     with pytest.raises(DexParseError):
         decode_mutf8(b"bad\x00nul", errors="strict")
     with pytest.raises(DexParseError):
-        decode_mutf8(b"\xf0\x9f\x94\x90", errors="strict")  # standard 4-byte UTF-8 != MUTF-8
+        decode_mutf8(
+            b"\xf0\x9f\x94\x90", errors="strict"
+        )  # standard 4-byte UTF-8 != MUTF-8
     # Replace handler survives cleanly
     assert "\ufffd" in decode_mutf8(b"bad\xffend", errors="replace")
 
@@ -602,7 +646,9 @@ def test_classifier_compatibility_categories_and_unsupported_constructs() -> Non
             "out_of_scope",
         ),
         (
-            TargetCandidate(class_name="com.acme.app.R$string", literal_value="app_name"),
+            TargetCandidate(
+                class_name="com.acme.app.R$string", literal_value="app_name"
+            ),
             "resource_related",
         ),
         (
@@ -662,7 +708,7 @@ def test_classifier_compatibility_categories_and_unsupported_constructs() -> Non
                 bytecode_pattern="invokedynamic_makeConcatWithConstants",
                 literal_value="part1_\x01",
             ),
-            "unsupported",
+            "eligible",
         ),
         (
             TargetCandidate(
@@ -679,6 +725,30 @@ def test_classifier_compatibility_categories_and_unsupported_constructs() -> Non
         assert classified.category == expected, (
             f"Expected {expected} for {cand.class_name}, got {classified.category}"
         )
+
+    concat_cand = TargetCandidate(
+        class_name="com.acme.app.ConcatUser",
+        bytecode_pattern="invokedynamic_makeConcatWithConstants",
+        literal_value="part1_\x01",
+    )
+    assert (
+        classify_string_target(
+            concat_cand,
+            DataProtectionConfig(
+                enabled=True, selection_mode="all_app_classes", concat_mode="fail"
+            ),
+        ).category
+        == "unsupported"
+    )
+    assert (
+        classify_string_target(
+            concat_cand,
+            DataProtectionConfig(
+                enabled=True, selection_mode="all_app_classes", concat_mode="exclude"
+            ),
+        ).category
+        == "explicitly_excluded"
+    )
 
 
 def test_diagnostics_never_leak_plaintext_target_secrets(tmp_path: Path) -> None:
@@ -698,7 +768,9 @@ def test_diagnostics_never_leak_plaintext_target_secrets(tmp_path: Path) -> None
         "SWITCH_SENSITIVE_KEY",
         "KOTLIN_METADATA_SIG_SECRET_CHECK",
     ):
-        assert secret not in serialized, f"Plaintext literal leaked in diagnostics: {secret}"
+        assert secret not in serialized, (
+            f"Plaintext literal leaked in diagnostics: {secret}"
+        )
 
     # Verify required structured categories were detected cleanly
     assert report.counts_by_category.get("eligible", 0) >= 2
@@ -781,7 +853,11 @@ def test_chk_vlt_01_b1_reports_skipped_honestly_without_claiming_encryption(
 ) -> None:
     _create_android_project(tmp_path)
     apk = _package_apk(
-        {"classes.dex": create_synthetic_dex(["com.acme.app.a"], ["B1_SECRET_VALUE_Java99"])},
+        {
+            "classes.dex": create_synthetic_dex(
+                ["com.acme.app.a"], ["B1_SECRET_VALUE_Java99"]
+            )
+        },
         tmp_path / "app.apk",
     )
     dp_cfg = DataProtectionConfig(enabled=True, selection_mode="all_app_classes")
@@ -867,11 +943,7 @@ def test_chk_vlt_01_future_vault_verification_exact_mutf8_and_leak_variants(
 
     # 2. Exact MUTF-8 NUL & 4-byte emoji leak detection -> FAIL & redacted
     leak_mutf8_apk = _package_apk(
-        {
-            "classes.dex": create_synthetic_dex(
-                ["a.b"], [secret_nul, secret_emoji]
-            )
-        },
+        {"classes.dex": create_synthetic_dex(["a.b"], [secret_nul, secret_emoji])},
         tmp_path / "leak_mutf8.apk",
     )
     res_mutf8 = engine.check_vlt_01(
@@ -1002,27 +1074,33 @@ def test_adapter_stage_and_protect_b1_blocking_and_non_blocking(
         patch("appshield.verify.find_zipalign", return_value=Path("/bin/zipalign")),
         patch("appshield.verify.verify_zipalign", return_value=True),
     ):
-        res_ok = adapter.stage_and_protect(
+        res_no_ledger = adapter.stage_and_protect(
             cfg_ok, runner=runner_ok, allow_simulated=False
         )
         assert runner_ok.called is True
-        assert res_ok.success is True
-        assert res_ok.verification_report is not None
-        assert res_ok.verification_report.summary["total_checks"] == 8
+        # Mock runner did not execute --init-script or emit appshield_vault_targets.json,
+        # so System B MUST fail honestly instead of faking a Vault pass.
+        assert res_no_ledger.success is False
+        assert res_no_ledger.is_verified_protected is False
+        assert res_no_ledger.verification_report is not None
+        assert res_no_ledger.verification_report.summary["total_checks"] == 8
         vlt_checks = [
             c
-            for c in res_ok.verification_report.objective_checks
+            for c in res_no_ledger.verification_report.objective_checks
             if c.check_id == "CHK-VLT-01"
         ]
         assert len(vlt_checks) == 1
-        assert vlt_checks[0].status == "SKIPPED"
+        assert vlt_checks[0].status == "FAIL"
         assert vlt_checks[0].details["vault_applied"] is False
-        assert "data_protection_analysis" in res_ok.metadata
-        assert "B1_SECRET_VALUE_Java99" not in json.dumps(res_ok.metadata)
+        assert vlt_checks[0].details["transform_expected"] is True
+        assert "data_protection_analysis" in res_no_ledger.metadata
+        assert "B1_SECRET_VALUE_Java99" not in json.dumps(res_no_ledger.metadata)
 
         # 3. Default data_protection.enabled=False preserves 7-check baseline
         out_default = tmp_path / "out_default"
-        cfg_default = validate_and_parse_config(_make_base_raw_config(proj, out_default))
+        cfg_default = validate_and_parse_config(
+            _make_base_raw_config(proj, out_default)
+        )
         runner_default = _MockProtectGradleRunner(proj, dex_strings=["app_runtime_str"])
         res_default = adapter.stage_and_protect(
             cfg_default, runner=runner_default, allow_simulated=False
@@ -1064,3 +1142,174 @@ def test_cli_verify_passes_data_protection_config(tmp_path: Path) -> None:
     report_data = json.loads(out_report.read_text(encoding="utf-8"))
     check_ids = [c["check_id"] for c in report_data["objective_checks"]]
     assert "CHK-VLT-01" in check_ids
+
+
+# ---------------------------------------------------------------------------
+# 6. B1 Audit Remediation Regression Tests (Findings 2.1 - 2.4)
+# ---------------------------------------------------------------------------
+
+
+def test_remediation_2_1_chk_vlt_01_refuses_vacuous_pass_when_targets_missing(
+    tmp_path: Path,
+) -> None:
+    apk = _package_apk(
+        {"classes.dex": create_synthetic_dex(["a.b"], ["unrelated"])},
+        tmp_path / "vacuous.apk",
+    )
+    engine = VerificationEngine(project_name="VacuousGuard")
+    dp_cfg = DataProtectionConfig(enabled=True, selection_mode="all_app_classes")
+
+    res_none = engine.check_vlt_01(
+        apk, dp_cfg, vault_applied=True, protected_target_literals=None
+    )
+    assert res_none.status == "INCONCLUSIVE"
+    assert res_none.outcome != "VERIFIED"
+
+    res_empty = engine.check_vlt_01(
+        apk, dp_cfg, vault_applied=True, protected_target_literals=[]
+    )
+    assert res_empty.status == "INCONCLUSIVE"
+    assert res_empty.outcome != "VERIFIED"
+
+
+def test_remediation_2_3_source_classifier_email_kotlin_top_level_and_triple_quotes(
+    tmp_path: Path,
+) -> None:
+    _create_android_project(tmp_path)
+    kt_dir = tmp_path / "app" / "src" / "main" / "kotlin" / "com" / "acme" / "app"
+    (kt_dir / "TopLevel.kt").write_text(
+        '''package com.acme.app
+
+const val SUPPORT_EMAIL = "admin@example.com"
+val RAW_CERT = """LINE_ONE_PEM
+LINE_TWO_PEM"""
+
+fun readEmail(): String = SUPPORT_EMAIL
+''',
+        encoding="utf-8",
+    )
+    debug_dir = tmp_path / "app" / "src" / "debug" / "java" / "com" / "acme" / "app"
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    (debug_dir / "DebugOnly.java").write_text(
+        'package com.acme.app;\npublic class DebugOnly { static String X = "DEBUG_SKIP"; }\n',
+        encoding="utf-8",
+    )
+
+    disc = discover_android_modules(tmp_path)
+    candidates = extract_source_string_candidates(tmp_path, discovery=disc)
+    cfg = DataProtectionConfig(enabled=True, selection_mode="all_app_classes")
+
+    email_cands = [c for c in candidates if c.literal_value == "admin@example.com"]
+    assert len(email_cands) == 1
+    assert email_cands[0].class_name == "com.acme.app.TopLevelKt"
+    assert email_cands[0].is_annotation_value is False
+    assert classify_string_target(email_cands[0], cfg, disc).category == "eligible"
+
+    raw_cands = [
+        c for c in candidates if c.literal_value == "LINE_ONE_PEM\nLINE_TWO_PEM"
+    ]
+    assert len(raw_cands) == 1
+    assert raw_cands[0].class_name == "com.acme.app.TopLevelKt"
+    assert classify_string_target(raw_cands[0], cfg, disc).category == "eligible"
+
+    assert all(c.literal_value != "DEBUG_SKIP" for c in candidates)
+
+
+def test_remediation_2_4_version_catalog_projectdir_and_unlinked_module_partial_coverage(
+    tmp_path: Path,
+) -> None:
+    proj = tmp_path / "catalog_multi"
+    (proj / "gradle").mkdir(parents=True, exist_ok=True)
+    (proj / "gradle" / "libs.versions.toml").write_text(
+        """[plugins]
+android-application = { id = "com.android.application", version = "8.2.2" }
+android-library = { id = "com.android.library", version = "8.2.2" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version = "1.8.20" }
+""",
+        encoding="utf-8",
+    )
+    (proj / "settings.gradle.kts").write_text(
+        """rootProject.name = "CatalogMulti"
+include(":app", ":custom_lib", ":orphan_lib")
+project(":custom_lib").projectDir = file("modules/custom")
+""",
+        encoding="utf-8",
+    )
+    (proj / "build.gradle.kts").write_text(
+        """plugins {
+    alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.android.library) apply false
+    alias(libs.plugins.kotlin.android) apply false
+}
+""",
+        encoding="utf-8",
+    )
+
+    app_src = proj / "app" / "src" / "main" / "java" / "com" / "acme" / "cat"
+    app_src.mkdir(parents=True, exist_ok=True)
+    (app_src / "AppMain.java").write_text(
+        'package com.acme.cat;\nclass AppMain { String s = "CAT_APP"; }\n',
+        encoding="utf-8",
+    )
+    (proj / "app" / "build.gradle.kts").write_text(
+        """plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+}
+dependencies {
+    implementation(project(":custom_lib"))
+}
+""",
+        encoding="utf-8",
+    )
+
+    lib_src = (
+        proj / "modules" / "custom" / "src" / "main" / "java" / "com" / "acme" / "lib"
+    )
+    lib_src.mkdir(parents=True, exist_ok=True)
+    (lib_src / "LibKey.java").write_text(
+        'package com.acme.lib;\nclass LibKey { String k = "CAT_LIB"; }\n',
+        encoding="utf-8",
+    )
+    (proj / "modules" / "custom" / "build.gradle.kts").write_text(
+        """plugins {
+    alias(libs.plugins.android.library)
+}
+""",
+        encoding="utf-8",
+    )
+
+    orphan_src = (
+        proj / "orphan_lib" / "src" / "main" / "java" / "com" / "acme" / "orphan"
+    )
+    orphan_src.mkdir(parents=True, exist_ok=True)
+    (orphan_src / "Orphan.java").write_text(
+        'package com.acme.orphan;\nclass Orphan { String o = "ORPHAN"; }\n',
+        encoding="utf-8",
+    )
+    (proj / "orphan_lib" / "build.gradle.kts").write_text(
+        """plugins {
+    alias(libs.plugins.android.library)
+}
+""",
+        encoding="utf-8",
+    )
+
+    cfg = DataProtectionConfig(
+        enabled=True,
+        selection_mode="all_app_classes",
+        fail_on_partial_coverage=True,
+    )
+    disc = discover_android_modules(proj, cfg)
+    assert disc.app_modules == [":app"]
+    assert ":custom_lib" in disc.library_modules
+    assert ":orphan_lib" in disc.library_modules
+    custom_info = next(m for m in disc.modules if m.module_path == ":custom_lib")
+    orphan_info = next(m for m in disc.modules if m.module_path == ":orphan_lib")
+    assert custom_info.linked_to_app is True
+    assert orphan_info.linked_to_app is False
+    assert disc.coverage_status == "partial"
+    assert ":orphan_lib" in disc.uncovered_modules
+
+    report = analyze_project_string_targets(proj, cfg)
+    assert report.has_blocking_partial_coverage is True

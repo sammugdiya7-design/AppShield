@@ -19,12 +19,11 @@ from appshield.config import (
     CANONICAL_VERIFICATION_CHECKS,
     CHECK_KEY_TO_ID,
     MANDATORY_ACCEPTANCE_CHECK_IDS,
-    MAX_DEX_MUTF8_STRING_BYTES,
-    SUPPORTED_SELECTION_MODES,
     DataProtectionConfig,
     OverwriteError,
     SigningConfig,
     VerificationConfig,
+    validate_data_protection_invariants,
     validate_verification_checks,
 )
 from appshield.data_protection import (
@@ -38,6 +37,7 @@ from appshield.dex import (
     encode_mutf8,
     inspect_apk_dex,
     inspect_apk_dex_raw_strings,
+    inspect_apk_dex_vault_evidence,
 )
 from appshield.gradle import GradleBuildResult
 from appshield.mapping import MappingParseError, R8MappingSummary, parse_r8_mapping
@@ -47,6 +47,7 @@ from appshield.signing import (
     verify_apk_signature,
     verify_zipalign,
 )
+from appshield.vault_engine import VaultTransformLedger
 
 OutcomeType = Literal["VERIFIED", "HEURISTIC", "INFORMATIONAL", "FAILED", "UNSUPPORTED"]
 StatusType = Literal["PASS", "FAIL", "SKIPPED", "INFO", "INCONCLUSIVE"]
@@ -1246,41 +1247,36 @@ class VerificationEngine:
         *,
         vault_applied: bool = False,
         protected_target_literals: list[str] | None = None,
+        vault_ledger: VaultTransformLedger | None = None,
+        mapping_summary: R8MappingSummary | None = None,
+        transform_expected: bool = False,
+        concat_fragments: list[str] | None = None,
     ) -> ObjectiveCheckResult:
         """
-        CHK-VLT-01: System B Data Protection Configuration, Coverage, Exclusion,
-        Redacted Diagnostics, and Exact MUTF-8 Vault Verification Foundation.
+        CHK-VLT-01: System B Data Protection Policy, Coverage, Redacted Diagnostics,
+        Vault Presence, and Exact MUTF-8 / Dalvik Bytecode Leak Verification.
         """
+        effective_vault_applied = bool(
+            vault_applied or (vault_ledger is not None and vault_ledger.vault_applied)
+        )
         proves = (
             "Verifies System B configuration invariants, multi-module coverage completeness, "
-            "diagnostic redaction, and (when a Vault transform is applied) absence of exact "
-            "MUTF-8 bytes and substring fragments of protected targets across all DEX string pools."
+            "diagnostic redaction, presence of the generated Vault runtime class in classes*.dex "
+            "(accounting for R8 mapping), and absence of exact MUTF-8 bytes, Dalvik const-string "
+            "literals, and >=4-byte substring fragments of protected targets across all DEX pools."
         )
         does_not_prove = (
-            "When 'vault_applied=False' (Phase B1 foundation), does NOT prove that string "
+            "Does NOT prove runtime decryption on a live ART/Android device or prevent dynamic "
+            "memory hooking or runtime plaintext extraction on rooted/debugged devices."
+            if (effective_vault_applied or transform_expected)
+            else "When 'vault_applied=False' (Phase B1 foundation), does NOT prove that string "
             "literals were encrypted or removed from DEX; runtime Vault decryption is not "
             "implemented in B1."
         )
 
-        # 1. Configuration validation gate
+        # 1. Configuration validation gate (unified invariant validation)
         if data_protection_config is not None:
-            cfg_errors: list[str] = []
-            if data_protection_config.selection_mode not in SUPPORTED_SELECTION_MODES:
-                cfg_errors.append(
-                    f"Unsupported selection_mode '{data_protection_config.selection_mode}'."
-                )
-            if (
-                data_protection_config.max_string_length_bytes < 1
-                or data_protection_config.max_string_length_bytes
-                > MAX_DEX_MUTF8_STRING_BYTES
-            ):
-                cfg_errors.append(
-                    f"max_string_length_bytes ({data_protection_config.max_string_length_bytes}) out of bounds [1..{MAX_DEX_MUTF8_STRING_BYTES}]."
-                )
-            if not data_protection_config.redact_diagnostics:
-                cfg_errors.append(
-                    "redact_diagnostics must remain true to prevent secret leakage."
-                )
+            cfg_errors = validate_data_protection_invariants(data_protection_config)
             if cfg_errors:
                 return ObjectiveCheckResult(
                     check_id="CHK-VLT-01",
@@ -1294,12 +1290,17 @@ class VerificationEngine:
                     + "; ".join(cfg_errors),
                     details={
                         "config_errors": cfg_errors,
-                        "vault_applied": vault_applied,
+                        "vault_applied": effective_vault_applied,
                     },
                     recommendation="Correct the 'data_protection' configuration settings before proceeding.",
                 )
 
-            if not data_protection_config.enabled and not vault_applied:
+            if (
+                not data_protection_config.enabled
+                and not effective_vault_applied
+                and not transform_expected
+                and vault_ledger is None
+            ):
                 return ObjectiveCheckResult(
                     check_id="CHK-VLT-01",
                     name="System B Vault & Target Policy Verification",
@@ -1313,14 +1314,58 @@ class VerificationEngine:
                         "data_protection_enabled": False,
                         "vault_applied": False,
                     },
-                    recommendation="Set 'data_protection.enabled: true' to activate Phase B1 target classification.",
+                    recommendation="Set 'data_protection.enabled: true' to activate System B protection.",
                 )
 
-        # 2. Analysis, diagnostic redaction, and multi-module coverage checks
+        # Merge protected targets + concat fragments cleanly (deduplicated, order-preserving)
+        merged_targets: list[str] = list(
+            dict.fromkeys(
+                [
+                    *(protected_target_literals or []),
+                    *(list(vault_ledger.targets_plaintext) if vault_ledger else []),
+                ]
+            )
+        )
+        merged_concat_fragments: list[str] = list(
+            dict.fromkeys(
+                [
+                    *(concat_fragments or []),
+                    *(
+                        list(vault_ledger.concat_fragments_plaintext)
+                        if vault_ledger
+                        else []
+                    ),
+                ]
+            )
+        )
+        sensitive_check_literals = list(
+            dict.fromkeys(
+                [s for s in [*merged_targets, *merged_concat_fragments] if len(s) >= 4]
+            )
+        )
+
+        # 2. Redacted diagnostic, coverage, and unsupported gates
         analysis_dict: dict[str, Any] = {}
-        sensitive_check_literals = [
-            lit for lit in (protected_target_literals or []) if len(lit) >= 4
-        ]
+        ledger_summary_dict: dict[str, Any] = (
+            vault_ledger.to_redacted_summary() if vault_ledger is not None else {}
+        )
+        if ledger_summary_dict:
+            serialized_ledger = json.dumps(ledger_summary_dict, ensure_ascii=False)
+            for sensitive_lit in sensitive_check_literals:
+                if sensitive_lit in serialized_ledger:
+                    return ObjectiveCheckResult(
+                        check_id="CHK-VLT-01",
+                        name="System B Vault & Target Policy Verification",
+                        category="data_protection",
+                        outcome="FAILED",
+                        status="FAIL",
+                        what_it_proves=proves,
+                        what_it_does_not_prove=does_not_prove,
+                        observed_metric="Ledger redaction invariant violated: plaintext target detected in ledger summary.",
+                        details={"redaction_violation": True},
+                        recommendation="Ensure redacted summaries never embed plaintext targets.",
+                    )
+
         if protection_analysis is not None:
             analysis_dict = protection_analysis.to_redacted_dict()
             serialized_analysis = json.dumps(analysis_dict, ensure_ascii=False)
@@ -1353,14 +1398,36 @@ class VerificationEngine:
                         + redact_diagnostic_text(
                             "; ".join(protection_analysis.discovery.coverage_notes)
                             or "no active Android application module covered.",
-                            protected_target_literals,
+                            sensitive_check_literals,
                         )
                     ),
                     details={
-                        "vault_applied": vault_applied,
+                        "vault_applied": effective_vault_applied,
                         "analysis": analysis_dict,
                     },
                     recommendation="Include an Android application module in 'data_protection.include_modules'.",
+                )
+
+            if protection_analysis.has_blocking_partial_coverage:
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=(
+                        f"Data protection blocked build: module coverage is "
+                        f"'{protection_analysis.discovery.coverage_status}' with "
+                        f"'fail_on_partial_coverage: true' "
+                        f"(uncovered={protection_analysis.discovery.uncovered_modules})."
+                    ),
+                    details={
+                        "vault_applied": effective_vault_applied,
+                        "analysis": analysis_dict,
+                    },
+                    recommendation="Link/include uncovered modules or set 'fail_on_partial_coverage: false'.",
                 )
 
             if protection_analysis.has_blocking_unsupported:
@@ -1377,14 +1444,61 @@ class VerificationEngine:
                         "unsupported construct(s) encountered with 'fail_on_unsupported: true'."
                     ),
                     details={
-                        "vault_applied": vault_applied,
+                        "vault_applied": effective_vault_applied,
                         "analysis": analysis_dict,
                     },
                     recommendation="Refactor or explicitly exclude unsupported string patterns, or set 'fail_on_unsupported: false'.",
                 )
 
-        # 3. Honest B1 barrier: never mark encryption passed when vault_applied=False
-        if not vault_applied:
+        if (
+            data_protection_config is not None
+            and data_protection_config.fail_on_unsupported
+            and vault_ledger is not None
+            and vault_ledger.unsupported_count > 0
+        ):
+            return ObjectiveCheckResult(
+                check_id="CHK-VLT-01",
+                name="System B Vault & Target Policy Verification",
+                category="data_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=(
+                    f"Bytecode transformation reported {vault_ledger.unsupported_count} unsupported "
+                    "construct(s) with 'fail_on_unsupported: true'."
+                ),
+                details={
+                    "vault_applied": effective_vault_applied,
+                    "vault_ledger": ledger_summary_dict,
+                    "analysis": analysis_dict,
+                },
+                recommendation="Resolve or exclude unsupported constructs reported in Vault ledger.",
+            )
+
+        # 3. Barrier when Vault was NOT applied
+        if not effective_vault_applied:
+            if transform_expected:
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=(
+                        "System B Vault transformation was expected for enabled data protection, "
+                        "but no Vault transform ledger or applied flag was produced."
+                    ),
+                    details={
+                        "vault_applied": False,
+                        "transform_expected": True,
+                        "analysis": analysis_dict,
+                    },
+                    recommendation="Verify Gradle init-script execution and pre-R8 ScopedArtifacts transform logs.",
+                )
+
             if protection_analysis is not None:
                 cov = protection_analysis.discovery.coverage_status
                 metric = (
@@ -1413,10 +1527,10 @@ class VerificationEngine:
                     "vault_applied": False,
                     "analysis": analysis_dict,
                 },
-                recommendation="String encryption and runtime Vault generation will be verified in a future System B phase.",
+                recommendation="Enable System B bytecode transformation to apply runtime Vault protection.",
             )
 
-        # 4. Future Vault Verification Path (when vault_applied=True)
+        # 4. Real Vault Verification Path (when vault_applied=True)
         if apk_path is None or not apk_path.is_file():
             return ObjectiveCheckResult(
                 check_id="CHK-VLT-01",
@@ -1427,7 +1541,11 @@ class VerificationEngine:
                 what_it_proves=proves,
                 what_it_does_not_prove=does_not_prove,
                 observed_metric="APK artifact unavailable for exact MUTF-8 DEX string verification.",
-                details={"vault_applied": True, "analysis": analysis_dict},
+                details={
+                    "vault_applied": True,
+                    "vault_ledger": ledger_summary_dict,
+                    "analysis": analysis_dict,
+                },
                 recommendation="Provide a valid built APK artifact for CHK-VLT-01 verification.",
             )
 
@@ -1446,7 +1564,11 @@ class VerificationEngine:
                         f"'{protection_analysis.discovery.coverage_status}' "
                         f"(uncovered={protection_analysis.discovery.uncovered_modules})."
                     ),
-                    details={"vault_applied": True, "analysis": analysis_dict},
+                    details={
+                        "vault_applied": True,
+                        "vault_ledger": ledger_summary_dict,
+                        "analysis": analysis_dict,
+                    },
                     recommendation="Ensure full module instrumentation scope across app and library modules.",
                 )
             if protection_analysis.discovery.duplicate_vault_risk:
@@ -1459,16 +1581,90 @@ class VerificationEngine:
                     what_it_proves=proves,
                     what_it_does_not_prove=does_not_prove,
                     observed_metric="Vault collision check failed: duplicate Vault class generation risk across modules.",
-                    details={"vault_applied": True, "analysis": analysis_dict},
-                    recommendation="Use centralized InstrumentationScope.ALL on base :app or distinct per-module Vault namespaces.",
+                    details={
+                        "vault_applied": True,
+                        "vault_ledger": ledger_summary_dict,
+                        "analysis": analysis_dict,
+                    },
+                    recommendation="Use centralized ScopedArtifacts.Scope.ALL on base :app to emit a single Vault.",
                 )
 
-        targets = [t for t in (protected_target_literals or []) if t != ""]
-        try:
-            raw_dex_strings = inspect_apk_dex_raw_strings(apk_path)
-            dex_summary = inspect_apk_dex(apk_path)
-        except (DexError, FileNotFoundError, OSError) as exc:
-            safe_err = redact_diagnostic_text(str(exc), protected_target_literals)
+        if transform_expected and vault_ledger is None:
+            return ObjectiveCheckResult(
+                check_id="CHK-VLT-01",
+                name="System B Vault & Target Policy Verification",
+                category="data_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Expected Vault transform ledger was missing despite Vault build expectation.",
+                details={
+                    "vault_applied": True,
+                    "transform_expected": True,
+                    "analysis": analysis_dict,
+                },
+                recommendation="Inspect build logs to ensure System B wrote appshield_vault_targets.json.",
+            )
+
+        # Finding 2.1 remediation: NEVER return PASS/VERIFIED when target evidence is missing/empty!
+        non_empty_targets = [t for t in merged_targets if t != ""]
+        if not non_empty_targets:
+            if (
+                protection_analysis is not None
+                and protection_analysis.eligible_targets_count > 0
+            ):
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=(
+                        f"Preflight found {protection_analysis.eligible_targets_count} eligible target(s), "
+                        "but 0 protected target literals were reported for Vault verification."
+                    ),
+                    details={
+                        "vault_applied": True,
+                        "targets_checked": 0,
+                        "vault_ledger": ledger_summary_dict,
+                        "analysis": analysis_dict,
+                    },
+                    recommendation="Investigate module discovery, ownership policy, or bytecode transformer output.",
+                )
+
+            if (
+                vault_ledger is not None
+                and vault_ledger.entries_count == 0
+                and vault_ledger.transformed_calls_count == 0
+                and not merged_targets
+            ):
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="UNSUPPORTED",
+                    status="SKIPPED",
+                    what_it_proves=(
+                        "System B bytecode transformer executed and found 0 eligible strings "
+                        "matching the configured selection policy."
+                    ),
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=(
+                        "Vault transform applied cleanly with 0 matching targets "
+                        "(zero-target build; no encrypted entries required)."
+                    ),
+                    details={
+                        "vault_applied": True,
+                        "targets_checked": 0,
+                        "vault_ledger": ledger_summary_dict,
+                        "analysis": analysis_dict,
+                    },
+                    recommendation="Specify include_packages/explicit_targets if strings were expected to be protected.",
+                )
+
             return ObjectiveCheckResult(
                 check_id="CHK-VLT-01",
                 name="System B Vault & Target Policy Verification",
@@ -1477,9 +1673,110 @@ class VerificationEngine:
                 status="INCONCLUSIVE",
                 what_it_proves=proves,
                 what_it_does_not_prove=does_not_prove,
-                observed_metric=f"DEX string pool extraction failed during Vault check: {safe_err}",
-                details={"vault_applied": True, "analysis": analysis_dict},
+                observed_metric=(
+                    "Vault was marked applied, but zero non-empty protected target literals "
+                    "were available for DEX verification (refusing vacuous PASS)."
+                ),
+                details={
+                    "vault_applied": True,
+                    "targets_checked": 0,
+                    "vault_ledger": ledger_summary_dict,
+                    "analysis": analysis_dict,
+                },
+                recommendation="Provide the ephemeral Vault transform ledger or non-empty target literals.",
             )
+
+        # Build candidate Vault descriptors (original + R8 obfuscated name if mapped)
+        expected_vault_descriptors: set[str] = set()
+        if vault_ledger is not None and vault_ledger.vault_class:
+            expected_vault_descriptors.add(
+                class_to_descriptor(vault_ledger.vault_class)
+            )
+            if mapping_summary is not None:
+                mapped_cls = mapping_summary.classes.get(vault_ledger.vault_class)
+                if mapped_cls is not None and mapped_cls.obfuscated_name:
+                    expected_vault_descriptors.add(
+                        class_to_descriptor(mapped_cls.obfuscated_name)
+                    )
+
+        try:
+            raw_dex_strings = inspect_apk_dex_raw_strings(apk_path)
+            dex_summary = inspect_apk_dex(apk_path)
+            dex_evidence = inspect_apk_dex_vault_evidence(
+                apk_path,
+                target_vault_descriptors=expected_vault_descriptors or None,
+            )
+        except (DexError, FileNotFoundError, OSError) as exc:
+            safe_err = redact_diagnostic_text(str(exc), sensitive_check_literals)
+            return ObjectiveCheckResult(
+                check_id="CHK-VLT-01",
+                name="System B Vault & Target Policy Verification",
+                category="data_protection",
+                outcome="UNSUPPORTED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=f"DEX inspection failed during Vault check: {safe_err}",
+                details={
+                    "vault_applied": True,
+                    "vault_ledger": ledger_summary_dict,
+                    "analysis": analysis_dict,
+                },
+            )
+
+        # Verify compiled Vault class + invoke-static/AES-GCM presence when ledger identifies a Vault
+        if (
+            vault_ledger is not None
+            and vault_ledger.entries_count > 0
+            and vault_ledger.vault_class
+        ):
+            if not dex_evidence.vault_dex_files:
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=(
+                        f"Vault presence check FAILED: expected Vault class descriptor not found "
+                        f"in any classes*.dex across {dex_summary.dex_files_count} DEX file(s)."
+                    ),
+                    details={
+                        "vault_applied": True,
+                        "vault_dex_files": dex_evidence.vault_dex_files,
+                        "vault_ledger": ledger_summary_dict,
+                        "analysis": analysis_dict,
+                    },
+                    recommendation="Ensure R8 keeps/compiles the generated Vault class and ScopedArtifacts output JAR.",
+                )
+            if (
+                dex_evidence.vault_invoke_static_count == 0
+                and not dex_evidence.has_aes_gcm_cipher_ref
+            ):
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=(
+                        "Vault runtime integrity check FAILED: Vault class existed in DEX, but neither "
+                        "invoke-static Vault calls nor AES/GCM/NoPadding references were observed."
+                    ),
+                    details={
+                        "vault_applied": True,
+                        "vault_dex_files": dex_evidence.vault_dex_files,
+                        "vault_invoke_static_count": dex_evidence.vault_invoke_static_count,
+                        "has_aes_gcm_cipher_ref": dex_evidence.has_aes_gcm_cipher_ref,
+                        "vault_ledger": ledger_summary_dict,
+                        "analysis": analysis_dict,
+                    },
+                    recommendation="Inspect ProGuard/R8 rules and Vault class instrumentation output.",
+                )
 
         descriptor_bytes = {
             encode_mutf8(desc) for desc in dex_summary.unique_class_descriptors
@@ -1487,23 +1784,61 @@ class VerificationEngine:
         non_descriptor_raw = [
             raw for raw in raw_dex_strings if raw not in descriptor_bytes
         ]
+        const_string_set = set(dex_evidence.const_string_raw_bytes)
 
         leaks: list[dict[str, Any]] = []
-        for idx, target in enumerate(targets):
+        for idx, target in enumerate(non_empty_targets):
             target_mutf8 = encode_mutf8(target)
             target_fp = hashlib.sha256(
                 f"{idx}:{target}".encode("utf-8", errors="surrogatepass")
             ).hexdigest()[:12]
             exact_hit = any(raw == target_mutf8 for raw in non_descriptor_raw)
+            bytecode_hit = target_mutf8 in const_string_set
             fragment_hit = len(target_mutf8) >= 4 and any(
                 target_mutf8 in raw for raw in non_descriptor_raw
             )
-            if exact_hit or fragment_hit:
+            if exact_hit or bytecode_hit or fragment_hit:
+                match_type = (
+                    "exact"
+                    if exact_hit
+                    else "const_string_bytecode"
+                    if bytecode_hit
+                    else "substring_fragment"
+                )
                 leaks.append(
                     {
+                        "kind": "target",
                         "target_fingerprint": target_fp,
                         "byte_length": len(target_mutf8),
-                        "match_type": "exact" if exact_hit else "substring_fragment",
+                        "match_type": match_type,
+                    }
+                )
+
+        checked_concat_frags: list[str] = [
+            f for f in merged_concat_fragments if len(encode_mutf8(f)) >= 4
+        ]
+        for idx, frag in enumerate(checked_concat_frags):
+            frag_mutf8 = encode_mutf8(frag)
+            frag_fp = hashlib.sha256(
+                f"frag:{idx}:{frag}".encode("utf-8", errors="surrogatepass")
+            ).hexdigest()[:12]
+            exact_hit = any(raw == frag_mutf8 for raw in non_descriptor_raw)
+            bytecode_hit = frag_mutf8 in const_string_set
+            fragment_hit = any(frag_mutf8 in raw for raw in non_descriptor_raw)
+            if exact_hit or bytecode_hit or fragment_hit:
+                match_type = (
+                    "exact"
+                    if exact_hit
+                    else "const_string_bytecode"
+                    if bytecode_hit
+                    else "substring_fragment"
+                )
+                leaks.append(
+                    {
+                        "kind": "concat_fragment",
+                        "target_fingerprint": frag_fp,
+                        "byte_length": len(frag_mutf8),
+                        "match_type": match_type,
                     }
                 )
 
@@ -1517,18 +1852,24 @@ class VerificationEngine:
                 what_it_proves=proves,
                 what_it_does_not_prove=does_not_prove,
                 observed_metric=(
-                    f"Vault plaintext leak check FAILED: {len(leaks)} protected target literal(s) "
-                    f"remained recoverable in DEX string pools (values redacted)."
+                    f"Vault plaintext leak check FAILED: {len(leaks)} protected target/fragment "
+                    "entry(ies) remained recoverable in DEX string pools or Dalvik const-string "
+                    "bytecode (values redacted)."
                 ),
                 details={
                     "vault_applied": True,
-                    "targets_checked": len(targets),
+                    "targets_checked": len(non_empty_targets),
+                    "concat_fragments_checked": len(checked_concat_frags),
                     "leaks_detected_count": len(leaks),
                     "leaks": leaks,
                     "dex_files_inspected": dex_summary.dex_files_count,
+                    "vault_dex_files": dex_evidence.vault_dex_files,
+                    "vault_invoke_static_count": dex_evidence.vault_invoke_static_count,
+                    "has_aes_gcm_cipher_ref": dex_evidence.has_aes_gcm_cipher_ref,
+                    "vault_ledger": ledger_summary_dict,
                     "analysis": analysis_dict,
                 },
-                recommendation="Investigate excluded call sites, multi-module scope, or duplicate constant pools.",
+                recommendation="Investigate excluded call sites, multi-module scope, or uninstrumented concatenation.",
             )
 
         return ObjectiveCheckResult(
@@ -1538,19 +1879,23 @@ class VerificationEngine:
             outcome="VERIFIED",
             status="PASS",
             what_it_proves=proves,
-            what_it_does_not_prove=(
-                "Does NOT prove cryptographic strength of runtime key derivation or prevent dynamic runtime "
-                "memory extraction on rooted/debugged devices."
-            ),
+            what_it_does_not_prove=does_not_prove,
             observed_metric=(
-                f"Verified 0 plaintext MUTF-8 matches or substring fragments across {len(targets)} "
-                f"protected target(s) in {dex_summary.dex_files_count} DEX file(s)."
+                f"Verified 0 plaintext MUTF-8 matches, const-string bytecode leaks, or substring "
+                f"fragments across {len(non_empty_targets)} protected target(s) "
+                f"and {len(checked_concat_frags)} concat fragment(s) in "
+                f"{dex_summary.dex_files_count} DEX file(s)."
             ),
             details={
                 "vault_applied": True,
-                "targets_checked": len(targets),
+                "targets_checked": len(non_empty_targets),
+                "concat_fragments_checked": len(checked_concat_frags),
                 "leaks_detected_count": 0,
                 "dex_files_inspected": dex_summary.dex_files_count,
+                "vault_dex_files": dex_evidence.vault_dex_files,
+                "vault_invoke_static_count": dex_evidence.vault_invoke_static_count,
+                "has_aes_gcm_cipher_ref": dex_evidence.has_aes_gcm_cipher_ref,
+                "vault_ledger": ledger_summary_dict,
                 "analysis": analysis_dict,
             },
         )
@@ -1608,6 +1953,9 @@ class VerificationEngine:
         protection_analysis: DataProtectionAnalysisReport | None = None,
         vault_applied: bool = False,
         protected_target_literals: list[str] | None = None,
+        vault_ledger: VaultTransformLedger | None = None,
+        transform_expected: bool = False,
+        concat_fragments: list[str] | None = None,
     ) -> VerificationReport:
         """
         Execute configured empirical verification checks and generate a structured audit report.
@@ -1750,10 +2098,17 @@ class VerificationEngine:
                     errors=[str(e)],
                 )
 
-        # Parse R8 mapping if provided and symbol check is enabled
+        # Parse R8 mapping if provided and symbol or Vault check is enabled
+        need_mapping_for_vlt = bool(
+            "CHK-VLT-01" in enabled_check_ids
+            or (data_protection_config is not None and data_protection_config.enabled)
+            or vault_applied
+            or transform_expected
+            or vault_ledger is not None
+        )
         mapping_summary: R8MappingSummary | None = None
         if (
-            "CHK-SYM-01" in enabled_check_ids
+            ("CHK-SYM-01" in enabled_check_ids or need_mapping_for_vlt)
             and mapping_resolved is not None
             and mapping_error is None
         ):
@@ -1856,6 +2211,8 @@ class VerificationEngine:
             "CHK-VLT-01" in enabled_check_ids
             or (data_protection_config is not None and data_protection_config.enabled)
             or vault_applied
+            or transform_expected
+            or vault_ledger is not None
         ):
             checks.append(
                 self.check_vlt_01(
@@ -1864,6 +2221,10 @@ class VerificationEngine:
                     protection_analysis=protection_analysis,
                     vault_applied=vault_applied,
                     protected_target_literals=protected_target_literals,
+                    vault_ledger=vault_ledger,
+                    mapping_summary=mapping_summary,
+                    transform_expected=transform_expected,
+                    concat_fragments=concat_fragments,
                 )
                 if verification_enabled
                 else self._build_disabled_check_result(
@@ -1872,7 +2233,13 @@ class VerificationEngine:
                     "data_protection",
                     "vault_verification",
                     verification_enabled,
-                    False,
+                    bool(
+                        transform_expected
+                        or (
+                            data_protection_config is not None
+                            and data_protection_config.enabled
+                        )
+                    ),
                 )
             )
 

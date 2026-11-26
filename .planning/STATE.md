@@ -17,14 +17,14 @@ progress:
 See: `MEMORY.md` (root operational memory) and `.planning/PROJECT.md` (updated 2026-10-24)
 
 **Core value:** The developer's original source code and signing credentials remain completely untouched and local, while production application binaries undergo verifiable, reproducible multi-layer code protection with honest, auditable security reporting.  
-**Current focus:** System B Phase B1 Foundations Complete (Configuration, Target Classification, Exclusions, Redacted Diagnostics, Multi-Module Discovery, and `CHK-VLT-01` Foundation; Encryption Deferred to B2+)
+**Current focus:** System B String & Constant Vault — Part 1 Complete (B1 Audit Remediation + AES-256-GCM Runtime Vault + OW2 ASM 9.2 Pre-R8 Transformer + AGP 8.2+ ScopedArtifacts Orchestration + `CHK-VLT-01` Verification; Live Gradle/ART Runtime Validation Deferred to Part 2)
 
 ## Current Position
 
-Phase: 4 of 7 + System B Phase B1 (Data Protection Foundations)  
-Plan: System B Phase B1 Complete (Analysis, Policy & Verification Foundations Only)  
-Status: Phase B1 implemented and verified offline (`404 passed`, `91%` coverage): added `DataProtectionConfig` (`enabled: false` default) in `config.py`, deterministic pre-R8 target classification/exclusions/redacted diagnostics & multi-module coverage model in `data_protection.py`, exact MUTF-8 DEX byte helpers in `dex.py`, optional `CHK-VLT-01` check in `verify.py` (honestly `SKIPPED`/`UNSUPPORTED` while `vault_applied=False`), and B1 preflight integration in `adapters/android.py` & `cli.py`. String encryption and runtime Vault code generation are NOT implemented.  
-Last activity: 2026-11-26 — Completed System B Phase B1 across `config.py`, `dex.py`, `data_protection.py`, `verify.py`, `adapters/android.py`, `cli.py`, docs, and `tests/test_system_b1_data_protection.py` (`404 passed`, `91%` coverage).
+Phase: 4 of 7 + System B Part 1 (String & Constant Vault Implemented)  
+Plan: System B Part 1 Complete (`data_protection.enabled: false` baseline untouched; opt-in pre-R8 AES-256-GCM Vault operational offline)  
+Status: Part 1 implemented and verified offline (`419 passed`, `91%` coverage across Python + real JDK 17 / OW2 ASM 9.2 / AGP 8.2.2 JAR compilation + JVM AEAD tamper/concurrency execution + mocked Gradle/DEX checks): remediated all B1 audit findings (vacuous `CHK-VLT-01` PASS guard, `all_app_classes` conflict guard, Version Catalog/`projectDir`/linked-module discovery, literal `@`/Kotlin top-level/raw triple-quote parsing), implemented Java 8 `VaultRuntimeTemplate` (`AES/GCM/NoPadding`, SHA-256 KDF, XOR key shares, unique 96-bit nonces, binary AAD, `long[]` chunking, zero descriptive error strings), OW2 ASM 9.2 bytecode transformer (`LDC`, `<init>`, `<clinit>`, lambdas, `ConstantValue`, `makeConcatWithConstants` desugaring, reflection/annotation/serialization/`R.*` exclusions), AGP `ScopedArtifacts` init-script registrar (`vault_engine.py`), and `CHK-VLT-01` Dalvik opcode/R8-mapping/multidex DEX verifier (`dex.py`, `verify.py`, `adapters/android.py`). Live Android Gradle/R8 and ART device/emulator runtime validation of Vault-protected APKs remain deferred to Part 2 authorization.  
+Last activity: 2026-11-26 — Completed System B Part 1 across Java sources (`appshield/java/**`), `vault_engine.py`, `config.py`, `data_protection.py`, `dex.py`, `verify.py`, `adapters/android.py`, docs, and tests (`419 passed`, `91%` coverage; clean ruff, mypy, bandit, offline build).
 
 Progress: [████████░░] 75%
 
@@ -87,5 +87,5 @@ None.
 Last session: 2026-11-12 22:20 IST  
 - [System B Phase B1 Foundation]: Added opt-in `data_protection` configuration (`enabled: false` by default), deterministic pre-R8 target classification & safe compatibility exclusions, redacted structured diagnostics, multi-module discovery & coverage modelling (`appshield/data_protection.py`), exact DEX MUTF-8 encoding/decoding/raw extraction (`appshield/dex.py`), and `CHK-VLT-01` verification foundation (`appshield/verify.py`). String encryption and runtime Vault generation are NOT implemented in B1 (`404 passed`, `91%` coverage).
 
-Stopped at: Completed System B Phase B1 Foundations across code, tests, and documentation (`404 passed`, `91%` coverage; clean ruff, mypy, bandit, and build).  
+Stopped at: Completed System B Part 1 implementation, JVM 17/ASM/DEX tests, static gates, and documentation (`419 passed`, `91%` coverage; clean ruff, mypy, bandit, offline build).
 Resume file: None

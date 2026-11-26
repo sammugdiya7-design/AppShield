@@ -215,11 +215,11 @@ AppShield is architected into six coordinated systems:
 - **Entry-Point Preservation**: Automated parsing of `AndroidManifest.xml` to identify valid Android components (Activities, Services, Receivers, Providers) and keep only necessary public framework entry points while shrinking private classes.
 - **Mapping File Privacy**: Automatic isolation of the generated R8 `mapping.txt`. Raw mappings are never committed, never packaged in the APK, and only retained when explicitly directed to a private path via `--mapping-out`.
 
-### System B — Data Protection Engine *(Mitigation & Deterrence — Planned Milestone 2)*
-- **String Constant Pool Vaulting**: Heuristic scanning and compile-time transformation of sensitive string literals into encrypted byte arrays decrypted dynamically at runtime.
-- **Asset Encryption**: Optional encryption for proprietary models, JSON configurations, database seeds, and graphic assets in `assets/`, unpacked in memory via native streams.
-- **Secret Detection Scanners**: Build-time scanning of the compiled DEX string pool against patterns for cloud credentials (AWS, Google, Stripe, private keys), failing or warning before release.
-- **Android Keystore Binding**: Automated integration patterns utilizing hardware-backed security modules (TEE / StrongBox) for asymmetric key storage and decryption.
+### System B — Data Protection Engine *(Mitigation & Deterrence — String Vault Part 1 Implemented; Asset/Keystore Planned)*
+- **String Constant Pool Vaulting (Part 1 Implemented, `enabled: false` by default)**: Pre-R8 OW2 ASM 9.2 JVM bytecode transformation encrypting selected string literals (`LDC`, `ConstantValue` fields promoted into `<clinit>`, constructors, lambdas, and desugared `makeConcatWithConstants` fragments) using NIST SP 800-38D **AES-256-GCM (`AES/GCM/NoPadding`, 128-bit tag)** with SHA-256 binary key derivation, split XOR key shares, unique 96-bit CSPRNG nonces, binary AAD authentication, `finally` zeroization, Java 8 (`--release 8`, API 24+) runtime Vault generation chunked via `long[]` tables, AGP 8.2+ `ScopedArtifacts` `--init-script` orchestration, and `CHK-VLT-01` Dalvik opcode/MUTF-8/R8-mapping DEX verification. Explicit opt-in policy boundaries (`selection_mode`, `include_third_party_packages`, `concat_mode`, `fail_on_partial_coverage`, `vault_package`) strictly isolate app code from platform/Maven dependencies and preserve reflection/annotations/`@kotlin.Metadata`/`@SerializedName`/`R.*`. Live Android Gradle/R8 + ART runtime validation of Vault-protected APKs is deferred pending Part 2 authorization.
+- **Asset Encryption *(Planned)***: Optional encryption for proprietary models, JSON configurations, database seeds, and graphic assets in `assets/`, unpacked in memory via native streams.
+- **Secret Detection Scanners *(Implemented — Heuristic `CHK-STR-01`)***: Build-time scanning of the compiled DEX string pool against patterns for cloud credentials (AWS, Google, Stripe, private keys), failing or warning before release.
+- **Android Keystore Binding *(Planned)***: Automated integration patterns utilizing hardware-backed security modules (TEE / StrongBox) for asymmetric key storage and decryption.
 
 ### System C — Native Protection Engine *(Deterrence & Mitigation — Planned Milestone 3)*
 - **Selective Native Compilation**: Moving critical algorithms or security validation logic from Dalvik bytecode into native C/C++ libraries (`.so`).
@@ -328,7 +328,7 @@ AppShield is architected into six coordinated systems:
 | **FR-019** | Structured Error Handling | CLI catches adapter, Gradle, signing, DEX, mapping, and IO errors cleanly, exiting with code 1 without tracebacks. | **Implemented** |
 | **FR-020** | Overwrite Safeguards | Prevent silent destruction of existing artifacts, reports, or retained mappings without explicit `--overwrite`. | **Implemented** |
 | **FR-021** | Configurable Protection Profiles | Support `--profile standard\|enhanced\|maximum` selecting predefined hardening configurations. | **Planned** |
-| **FR-022** | Compile-Time String Encryption | Transform sensitive string literals into encrypted byte arrays with runtime decryption routines. Phase B1 foundation implemented (`data_protection` config, target classifier, safe exclusions, redacted diagnostics, multi-module coverage model, MUTF-8 DEX helpers, `CHK-VLT-01`); string encryption and runtime Vault generation are NOT yet implemented. | **Partially Implemented** |
+| **FR-022** | Compile-Time String Encryption | Pre-R8 OW2 ASM 9.2 string Vault engine (`data_protection.enabled`, `AES/GCM/NoPadding`, SHA-256 KDF, binary AAD, AGP `ScopedArtifacts`, `CHK-VLT-01` Dalvik/MUTF-8/R8 verification) implemented and verified on JVM 17 + offline ASM/AGP/DEX tests; asset encryption, numeric constant vaulting, Keystore TEE binding, and live Gradle/ART runtime validation of System B APKs remain planned/deferred. | **Partially Implemented (String Vault Part 1 Complete)** |
 | **FR-023** | Encrypted Asset Vaulting | Encrypt selected asset files in `assets/` and provide a streaming in-memory native decryption layer. | **Planned** |
 | **FR-024** | Selective Native C++ Compilation | Automatically package security-critical validation logic into compiled native shared libraries (`.so`). | **Planned** |
 | **FR-025** | Anti-Debugging Runtime Monitor | Inject runtime checks detecting JDWP debuggers, `ptrace` attachment, and `TracerPid` changes. | **Planned** |
@@ -472,7 +472,7 @@ AppShield enforces a precise local-first operational and network policy:
 |   [Active]   Multi-project validation across Groovy and Kotlin DSL projects     |
 |                                                                                 |
 | MILESTONE 2: ADVANCED CODE & STRING PROTECTION                                  |
-|   [Active]   System B Phase B1 foundation (config/classifier/CHK-VLT-01); Vault encryption & control-flow planned |
+|   [Active]   System B String Vault Part 1 implemented (ASM/AES-256-GCM/AGP/CHK-VLT-01); live Gradle/ART validation, asset vaulting & control-flow planned |
 |                                                                                 |
 | MILESTONE 3: NATIVE HARDENING & ASSET SHIELD                                    |
 |   [Planned]  Selective JNI/C++ logic compilation; encrypted asset storage       |

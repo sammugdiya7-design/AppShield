@@ -109,6 +109,19 @@ class ApkDexSummary:
     errors: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class DexVaultEvidence:
+    """Empirical DEX structural and Dalvik bytecode evidence for System B CHK-VLT-01."""
+
+    dex_files_count: int
+    vault_dex_files: list[str]
+    vault_method_ids_count: int
+    vault_invoke_static_count: int
+    const_string_raw_bytes: list[bytes]
+    has_aes_gcm_cipher_ref: bool
+    scanned_code_items_count: int
+
+
 def read_uleb128(data: bytes, offset: int) -> tuple[int, int]:
     """
     Decode an unsigned LEB128 (Little-Endian Base 128) integer from binary data.
@@ -651,6 +664,252 @@ def inspect_apk_dex_raw_strings(apk_path: Path) -> list[bytes]:
                     seen_raw.add(item)
                     unique_raw.append(item)
     return unique_raw
+
+
+def _build_dalvik_op_widths() -> tuple[int, ...]:
+    """Build standard DEX 035-040 Dalvik opcode width lookup table (in 16-bit code units)."""
+    widths = [1] * 256
+    for op in (
+        0x02,
+        0x05,
+        0x08,
+        0x13,
+        0x15,
+        0x16,
+        0x19,
+        0x1A,
+        0x1C,
+        0x1F,
+        0x20,
+        0x22,
+        0x23,
+        0x29,
+        *range(0x2D, 0x3E),
+        *range(0x44, 0x6E),
+        *range(0x90, 0xB0),
+        *range(0xD0, 0xE3),
+        0xFE,
+        0xFF,
+    ):
+        widths[op] = 2
+    for op in (
+        0x03,
+        0x06,
+        0x09,
+        0x14,
+        0x17,
+        0x1B,
+        0x24,
+        0x25,
+        0x26,
+        0x2A,
+        0x2B,
+        0x2C,
+        *range(0x6E, 0x73),
+        *range(0x74, 0x79),
+        0xFC,
+        0xFD,
+    ):
+        widths[op] = 3
+    for op in (0xFA, 0xFB):
+        widths[op] = 4
+    widths[0x18] = 5
+    return tuple(widths)
+
+
+_DALVIK_OP_WIDTHS: tuple[int, ...] = _build_dalvik_op_widths()
+
+
+def inspect_dex_vault_evidence(
+    data: bytes,
+    source_name: str,
+    target_vault_descriptors: set[str],
+) -> tuple[bool, int, int, set[bytes], bool, int]:
+    """
+    Inspect a single DEX file's class_defs, method_ids, and code_item bytecode instructions
+    for Vault presence, invoke-static Vault calls, const-string literals, and AES-GCM refs.
+    """
+    header = parse_dex_header(data)
+    raw_strings = extract_dex_raw_strings(data, header)
+    strings = [decode_mutf8(r, errors="replace") for r in raw_strings]
+    has_aes_gcm = b"AES/GCM/NoPadding" in raw_strings
+
+    data_len = len(data)
+    type_off = header.type_ids_off
+    if type_off + header.type_ids_size * 4 > data_len:
+        raise DexParseError("type_ids table out of bounds")
+    type_descs: list[str] = []
+    for i in range(header.type_ids_size):
+        (s_idx,) = struct.unpack_from("<I", data, type_off + i * 4)
+        if s_idx >= len(strings):
+            raise DexParseError(f"Invalid type_id string index {s_idx}")
+        type_descs.append(strings[s_idx])
+
+    # Scan method_ids for methods belonging to any target Vault descriptor
+    vault_method_ids: set[int] = set()
+    m_off = header.method_ids_off
+    if m_off + header.method_ids_size * 8 > data_len:
+        raise DexParseError("method_ids table out of bounds")
+    for m_idx in range(header.method_ids_size):
+        cls_idx, _proto_idx, _name_idx = struct.unpack_from(
+            "<HHI", data, m_off + m_idx * 8
+        )
+        if (
+            cls_idx < len(type_descs)
+            and type_descs[cls_idx] in target_vault_descriptors
+        ):
+            vault_method_ids.add(m_idx)
+
+    # Scan class_defs for Vault descriptor presence + code_item bytecode instructions
+    vault_class_present = False
+    vault_invoke_count = 0
+    const_string_raw: set[bytes] = set()
+    scanned_code_items = 0
+
+    c_off = header.class_defs_off
+    if c_off + header.class_defs_size * 32 > data_len:
+        raise DexParseError("class_defs table out of bounds")
+
+    for i in range(header.class_defs_size):
+        fields = struct.unpack_from("<IIIIIIII", data, c_off + i * 32)
+        cls_idx = fields[0]
+        class_data_off = fields[6]
+        if (
+            cls_idx < len(type_descs)
+            and type_descs[cls_idx] in target_vault_descriptors
+        ):
+            vault_class_present = True
+
+        if class_data_off == 0 or class_data_off >= data_len:
+            continue
+
+        pos = class_data_off
+        static_fields_sz, pos = read_uleb128(data, pos)
+        inst_fields_sz, pos = read_uleb128(data, pos)
+        direct_methods_sz, pos = read_uleb128(data, pos)
+        virtual_methods_sz, pos = read_uleb128(data, pos)
+
+        for _ in range(static_fields_sz + inst_fields_sz):
+            _, pos = read_uleb128(data, pos)
+            _, pos = read_uleb128(data, pos)
+
+        for _ in range(direct_methods_sz + virtual_methods_sz):
+            _, pos = read_uleb128(data, pos)
+            _, pos = read_uleb128(data, pos)
+            code_off, pos = read_uleb128(data, pos)
+            if code_off == 0:
+                continue
+            if code_off + 16 > data_len:
+                raise DexParseError(f"code_item at {code_off} truncated")
+            _regs, _ins, _outs, _tries, _dbg, insns_size = struct.unpack_from(
+                "<HHHHII", data, code_off
+            )
+            insns_start = code_off + 16
+            insns_end = insns_start + insns_size * 2
+            if insns_end > data_len:
+                raise DexParseError(f"code_item insns at {insns_start} out of bounds")
+            scanned_code_items += 1
+            units = struct.unpack_from(f"<{insns_size}H", data, insns_start)
+            u_pos = 0
+            while u_pos < insns_size:
+                u0 = units[u_pos]
+                if u0 == 0x0100 and u_pos + 1 < insns_size:
+                    step = units[u_pos + 1] * 2 + 4
+                elif u0 == 0x0200 and u_pos + 1 < insns_size:
+                    step = units[u_pos + 1] * 4 + 2
+                elif u0 == 0x0300 and u_pos + 3 < insns_size:
+                    elem_w = units[u_pos + 1]
+                    elem_cnt = units[u_pos + 2] | (units[u_pos + 3] << 16)
+                    step = ((elem_cnt * elem_w + 1) // 2) + 4
+                else:
+                    op = u0 & 0xFF
+                    if op == 0x1A and u_pos + 1 < insns_size:
+                        str_idx = units[u_pos + 1]
+                        if str_idx < len(raw_strings):
+                            const_string_raw.add(raw_strings[str_idx])
+                    elif op == 0x1B and u_pos + 2 < insns_size:
+                        str_idx = units[u_pos + 1] | (units[u_pos + 2] << 16)
+                        if str_idx < len(raw_strings):
+                            const_string_raw.add(raw_strings[str_idx])
+                    elif op in (0x71, 0x77) and u_pos + 1 < insns_size:
+                        method_idx = units[u_pos + 1]
+                        if method_idx in vault_method_ids:
+                            vault_invoke_count += 1
+                    step = _DALVIK_OP_WIDTHS[op]
+                u_pos += max(1, step)
+
+    return (
+        vault_class_present,
+        len(vault_method_ids),
+        vault_invoke_count,
+        const_string_raw,
+        has_aes_gcm,
+        scanned_code_items,
+    )
+
+
+def inspect_apk_dex_vault_evidence(
+    apk_path: Path,
+    target_vault_descriptors: set[str] | None = None,
+) -> DexVaultEvidence:
+    """Inspect all DEX files inside an APK for Vault descriptors, invocations, and const-string payloads."""
+    resolved_path = apk_path.resolve()
+    if not resolved_path.is_file():
+        raise FileNotFoundError(f"APK file not found: '{resolved_path}'")
+    if not zipfile.is_zipfile(resolved_path):
+        raise DexParseError(
+            f"File '{resolved_path.name}' is not a valid ZIP/APK archive."
+        )
+
+    descriptors = set(target_vault_descriptors or ())
+    vault_dex_files: list[str] = []
+    total_method_ids = 0
+    total_invokes = 0
+    const_raw_union: set[bytes] = set()
+    has_aes_gcm_any = False
+    total_code_items = 0
+
+    with zipfile.ZipFile(resolved_path, "r") as zf:
+        dex_names = sorted(
+            [
+                n
+                for n in zf.namelist()
+                if n.startswith("classes") and n.endswith(".dex")
+            ],
+            key=lambda x: (len(x), x),
+        )
+        if not dex_names:
+            raise DexParseError(
+                f"APK archive '{resolved_path.name}' contains no DEX files."
+            )
+        for name in dex_names:
+            dex_bytes = zf.read(name)
+            (
+                v_present,
+                m_cnt,
+                inv_cnt,
+                c_raw,
+                aes_ref,
+                code_cnt,
+            ) = inspect_dex_vault_evidence(dex_bytes, name, descriptors)
+            if v_present:
+                vault_dex_files.append(name)
+            total_method_ids += m_cnt
+            total_invokes += inv_cnt
+            const_raw_union.update(c_raw)
+            if aes_ref:
+                has_aes_gcm_any = True
+            total_code_items += code_cnt
+
+    return DexVaultEvidence(
+        dex_files_count=len(dex_names),
+        vault_dex_files=vault_dex_files,
+        vault_method_ids_count=total_method_ids,
+        vault_invoke_static_count=total_invokes,
+        const_string_raw_bytes=sorted(const_raw_union),
+        has_aes_gcm_cipher_ref=has_aes_gcm_any,
+        scanned_code_items_count=total_code_items,
+    )
 
 
 def class_to_descriptor(class_name: str) -> str:

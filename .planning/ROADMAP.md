@@ -91,6 +91,7 @@ Plans:
 - [x] 04-03: Empirical verification engine, string pool scanner, and mapping auditor.
 - [x] 04-04: End-to-End CLI integration, automated test matrix, and security validation.
 - [x] 04-A: Phase A Critical Product Blocker Remediation — removed fixture symbol assumptions, generalized `CHK-SYM-01` and manifest entry-point extraction, enforced `VerificationConfig` and pre-build `-dontobfuscate`/APK-task/signing safety checks, isolated `signing.py` subprocess environments via `build_safe_env()`, removed misleading doctor `"Live Builds Validated : 0"` message while surfacing read-only offline Gradle cache status, and added clean CLI exception handling plus the `unrelated_android_gradle_project` Kotlin DSL regression fixture.
+- [x] 04-B1 & Part 1: System B String & Constant Vault — remediated B1 audit findings (non-vacuous `CHK-VLT-01`, `all_app_classes` validation conflict guard, Version Catalog / `projectDir` / dependency-graph reachability, literal `@`/top-level Kotlin/triple-quote extraction), and implemented offline AES-256-GCM (`VaultRuntimeTemplate` `--release 8`), OW2 ASM 9.2 pre-R8 transformer, AGP 8.2+ `ScopedArtifacts` init-script orchestration (`appshield/vault_engine.py`), and `CHK-VLT-01` Dalvik opcode/MUTF-8/R8-mapping DEX verification (`appshield/dex.py`, `appshield/verify.py`, `appshield/adapters/android.py`). Live Gradle/ART runtime validation of System B APKs deferred to Part 2 authorization.
 
 ---
 
