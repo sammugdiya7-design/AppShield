@@ -1340,11 +1340,7 @@ class VerificationEngine:
         )
         sensitive_check_literals = list(
             dict.fromkeys(
-                [
-                    s
-                    for s in [*merged_targets, *merged_concat_fragments]
-                    if len(s) >= 4
-                ]
+                [s for s in [*merged_targets, *merged_concat_fragments] if len(s) >= 4]
             )
         )
 
@@ -1353,40 +1349,118 @@ class VerificationEngine:
         ledger_summary_dict: dict[str, Any] = (
             vault_ledger.to_redacted_summary() if vault_ledger is not None else {}
         )
-        if ledger_summary_dict:
-            serialized_ledger = json.dumps(ledger_summary_dict, ensure_ascii=False)
-            for sensitive_lit in sensitive_check_literals:
-                if sensitive_lit in serialized_ledger:
-                    return ObjectiveCheckResult(
-                        check_id="CHK-VLT-01",
-                        name="System B Vault & Target Policy Verification",
-                        category="data_protection",
-                        outcome="FAILED",
-                        status="FAIL",
-                        what_it_proves=proves,
-                        what_it_does_not_prove=does_not_prove,
-                        observed_metric="Ledger redaction invariant violated: plaintext target detected in ledger summary.",
-                        details={"redaction_violation": True},
-                        recommendation="Ensure redacted summaries never embed plaintext targets.",
-                    )
+        forbidden_unredacted_keys = {
+            "targets_plaintext",
+            "targets_base64",
+            "concat_fragments_plaintext",
+            "concat_fragments_base64",
+            "reflection_preserved_plaintext",
+            "reflection_preserved_base64",
+            "literal_value",
+        }
+        static_diag_words = {
+            "Encrypted",
+            "Replaced",
+            "Desugared",
+            "Vault",
+            "ConstantValue",
+            "string",
+            "constant",
+            "invocation",
+            "field",
+            "Preserved",
+            "plaintext",
+            "target",
+            "Verified",
+        }
+
+        def _has_forbidden_key(obj: Any) -> bool:
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    if str(k) in forbidden_unredacted_keys or _has_forbidden_key(v):
+                        return True
+            elif isinstance(obj, list):
+                return any(_has_forbidden_key(item) for item in obj)
+            return False
+
+        def _diag_free_text_leaks(
+            diagnostics: Any,
+            *,
+            extra_texts: list[str] | None = None,
+        ) -> bool:
+            filtered_lits = [
+                lit for lit in sensitive_check_literals if lit not in static_diag_words
+            ]
+            if not filtered_lits:
+                return False
+            for txt in extra_texts or []:
+                for lit in filtered_lits:
+                    if lit in txt:
+                        return True
+            if isinstance(diagnostics, list):
+                for d in diagnostics:
+                    if not isinstance(d, dict):
+                        continue
+                    structural_tokens = {
+                        str(d.get("class_name", "")),
+                        str(d.get("symbol_name", "")),
+                        str(d.get("module", "")),
+                        str(d.get("reason_code", "")),
+                    }
+                    for field_key in ("reason", "remediation"):
+                        val = d.get(field_key)
+                        if not isinstance(val, str):
+                            continue
+                        for lit in filtered_lits:
+                            if lit in structural_tokens:
+                                continue
+                            if lit in val:
+                                return True
+            return False
+
+        if ledger_summary_dict and (
+            _has_forbidden_key(ledger_summary_dict)
+            or _diag_free_text_leaks(ledger_summary_dict.get("diagnostics"))
+        ):
+            return ObjectiveCheckResult(
+                check_id="CHK-VLT-01",
+                name="System B Vault & Target Policy Verification",
+                category="data_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Ledger redaction invariant violated: plaintext target detected in ledger summary.",
+                details={"redaction_violation": True},
+                recommendation="Ensure redacted summaries never embed plaintext targets.",
+            )
 
         if protection_analysis is not None:
             analysis_dict = protection_analysis.to_redacted_dict()
-            serialized_analysis = json.dumps(analysis_dict, ensure_ascii=False)
-            for sensitive_lit in sensitive_check_literals:
-                if sensitive_lit in serialized_analysis:
-                    return ObjectiveCheckResult(
-                        check_id="CHK-VLT-01",
-                        name="System B Vault & Target Policy Verification",
-                        category="data_protection",
-                        outcome="FAILED",
-                        status="FAIL",
-                        what_it_proves=proves,
-                        what_it_does_not_prove=does_not_prove,
-                        observed_metric="Diagnostic redaction invariant violated: plaintext target detected in diagnostics.",
-                        details={"redaction_violation": True},
-                        recommendation="Ensure target literals are scrubbed from diagnostics before export.",
+            extra_analysis_texts = [
+                str(analysis_dict.get("summary_message", "")),
+                *[
+                    str(n)
+                    for n in (
+                        analysis_dict.get("discovery", {}).get("coverage_notes") or []
                     )
+                ],
+            ]
+            if _has_forbidden_key(analysis_dict) or _diag_free_text_leaks(
+                analysis_dict.get("diagnostics"), extra_texts=extra_analysis_texts
+            ):
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric="Diagnostic redaction invariant violated: plaintext target detected in diagnostics.",
+                    details={"redaction_violation": True},
+                    recommendation="Ensure target literals are scrubbed from diagnostics before export.",
+                )
 
             if protection_analysis.discovery.coverage_status == "none":
                 return ObjectiveCheckResult(
@@ -1693,7 +1767,9 @@ class VerificationEngine:
         # Build candidate Vault descriptors (original + R8 obfuscated name if mapped)
         expected_vault_descriptors: set[str] = set()
         if vault_ledger is not None and vault_ledger.vault_class:
-            expected_vault_descriptors.add(class_to_descriptor(vault_ledger.vault_class))
+            expected_vault_descriptors.add(
+                class_to_descriptor(vault_ledger.vault_class)
+            )
             if mapping_summary is not None:
                 mapped_cls = mapping_summary.classes.get(vault_ledger.vault_class)
                 if mapped_cls is not None and mapped_cls.obfuscated_name:
@@ -1783,9 +1859,11 @@ class VerificationEngine:
         descriptor_bytes = {
             encode_mutf8(desc) for desc in dex_summary.unique_class_descriptors
         }
-        non_descriptor_raw = [
-            raw for raw in raw_dex_strings if raw not in descriptor_bytes
-        ]
+        non_descriptor_raw = (
+            dex_evidence.non_structural_raw_bytes
+            if dex_evidence.non_structural_raw_bytes
+            else [raw for raw in raw_dex_strings if raw not in descriptor_bytes]
+        )
         const_string_set = set(dex_evidence.const_string_raw_bytes)
 
         leaks: list[dict[str, Any]] = []

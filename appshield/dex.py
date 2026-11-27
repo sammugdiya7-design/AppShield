@@ -120,6 +120,7 @@ class DexVaultEvidence:
     const_string_raw_bytes: list[bytes]
     has_aes_gcm_cipher_ref: bool
     scanned_code_items_count: int
+    non_structural_raw_bytes: list[bytes] = field(default_factory=list)
 
 
 def read_uleb128(data: bytes, offset: int) -> tuple[int, int]:
@@ -724,10 +725,11 @@ def inspect_dex_vault_evidence(
     data: bytes,
     source_name: str,
     target_vault_descriptors: set[str],
-) -> tuple[bool, int, int, set[bytes], bool, int]:
+) -> tuple[bool, int, int, set[bytes], bool, int, set[bytes]]:
     """
     Inspect a single DEX file's class_defs, method_ids, and code_item bytecode instructions
-    for Vault presence, invoke-static Vault calls, const-string literals, and AES-GCM refs.
+    for Vault presence, invoke-static Vault calls, const-string literals, AES-GCM refs,
+    and non-structural string_ids entries.
     """
     header = parse_dex_header(data)
     raw_strings = extract_dex_raw_strings(data, header)
@@ -735,6 +737,7 @@ def inspect_dex_vault_evidence(
     has_aes_gcm = b"AES/GCM/NoPadding" in raw_strings
 
     data_len = len(data)
+    structural_indices: set[int] = set()
     type_off = header.type_ids_off
     if type_off + header.type_ids_size * 4 > data_len:
         raise DexParseError("type_ids table out of bounds")
@@ -743,7 +746,20 @@ def inspect_dex_vault_evidence(
         (s_idx,) = struct.unpack_from("<I", data, type_off + i * 4)
         if s_idx >= len(strings):
             raise DexParseError(f"Invalid type_id string index {s_idx}")
+        structural_indices.add(s_idx)
         type_descs.append(strings[s_idx])
+
+    p_off = header.proto_ids_off
+    if header.proto_ids_size > 0 and p_off + header.proto_ids_size * 12 <= data_len:
+        for i in range(header.proto_ids_size):
+            (shorty_idx,) = struct.unpack_from("<I", data, p_off + i * 12)
+            structural_indices.add(shorty_idx)
+
+    f_off = header.field_ids_off
+    if header.field_ids_size > 0 and f_off + header.field_ids_size * 8 <= data_len:
+        for i in range(header.field_ids_size):
+            _, _, f_name_idx = struct.unpack_from("<HHI", data, f_off + i * 8)
+            structural_indices.add(f_name_idx)
 
     # Scan method_ids for methods belonging to any target Vault descriptor
     vault_method_ids: set[int] = set()
@@ -751,9 +767,10 @@ def inspect_dex_vault_evidence(
     if m_off + header.method_ids_size * 8 > data_len:
         raise DexParseError("method_ids table out of bounds")
     for m_idx in range(header.method_ids_size):
-        cls_idx, _proto_idx, _name_idx = struct.unpack_from(
+        cls_idx, _proto_idx, name_idx = struct.unpack_from(
             "<HHI", data, m_off + m_idx * 8
         )
+        structural_indices.add(name_idx)
         if (
             cls_idx < len(type_descs)
             and type_descs[cls_idx] in target_vault_descriptors
@@ -773,7 +790,10 @@ def inspect_dex_vault_evidence(
     for i in range(header.class_defs_size):
         fields = struct.unpack_from("<IIIIIIII", data, c_off + i * 32)
         cls_idx = fields[0]
+        source_file_idx = fields[4]
         class_data_off = fields[6]
+        if source_file_idx != 0xFFFFFFFF and source_file_idx < len(raw_strings):
+            structural_indices.add(source_file_idx)
         if (
             cls_idx < len(type_descs)
             and type_descs[cls_idx] in target_vault_descriptors
@@ -838,6 +858,12 @@ def inspect_dex_vault_evidence(
                     step = _DALVIK_OP_WIDTHS[op]
                 u_pos += max(1, step)
 
+    non_structural_raw = {
+        raw_strings[idx]
+        for idx in range(len(raw_strings))
+        if idx not in structural_indices
+    }
+
     return (
         vault_class_present,
         len(vault_method_ids),
@@ -845,6 +871,7 @@ def inspect_dex_vault_evidence(
         const_string_raw,
         has_aes_gcm,
         scanned_code_items,
+        non_structural_raw,
     )
 
 
@@ -866,6 +893,7 @@ def inspect_apk_dex_vault_evidence(
     total_method_ids = 0
     total_invokes = 0
     const_raw_union: set[bytes] = set()
+    non_structural_union: set[bytes] = set()
     has_aes_gcm_any = False
     total_code_items = 0
 
@@ -891,12 +919,14 @@ def inspect_apk_dex_vault_evidence(
                 c_raw,
                 aes_ref,
                 code_cnt,
+                ns_raw,
             ) = inspect_dex_vault_evidence(dex_bytes, name, descriptors)
             if v_present:
                 vault_dex_files.append(name)
             total_method_ids += m_cnt
             total_invokes += inv_cnt
             const_raw_union.update(c_raw)
+            non_structural_union.update(ns_raw)
             if aes_ref:
                 has_aes_gcm_any = True
             total_code_items += code_cnt
@@ -909,6 +939,7 @@ def inspect_apk_dex_vault_evidence(
         const_string_raw_bytes=sorted(const_raw_union),
         has_aes_gcm_cipher_ref=has_aes_gcm_any,
         scanned_code_items_count=total_code_items,
+        non_structural_raw_bytes=sorted(non_structural_union),
     )
 
 

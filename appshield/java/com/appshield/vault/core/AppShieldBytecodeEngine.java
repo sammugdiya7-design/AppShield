@@ -949,10 +949,23 @@ public final class AppShieldBytecodeEngine {
                 continue;
             }
             int op = cur.getOpcode();
+            if (cur instanceof TypeInsnNode && op == Opcodes.ANEWARRAY) {
+                // Varargs array creation (e.g. ICONST_0; ANEWARRAY java/lang/Class): pops count, pushes arrayref.
+                // If target String is already below count (`targetPosFromTop >= 1`), depth stays unchanged.
+                if (targetPosFromTop == 0) {
+                    return null;
+                }
+                continue;
+            }
             if (op == Opcodes.LDC || (op >= Opcodes.ACONST_NULL && op <= Opcodes.ALOAD)) {
                 targetPosFromTop += 1;
             } else if (op == Opcodes.DUP) {
                 targetPosFromTop += 1;
+            } else if (op == Opcodes.AASTORE) {
+                if (targetPosFromTop <= 2) {
+                    return null;
+                }
+                targetPosFromTop -= 3;
             } else if (op == Opcodes.POP && targetPosFromTop == 0) {
                 return null;
             } else {

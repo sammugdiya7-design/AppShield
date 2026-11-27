@@ -17,14 +17,14 @@ progress:
 See: `MEMORY.md` (root operational memory) and `.planning/PROJECT.md` (updated 2026-10-24)
 
 **Core value:** The developer's original source code and signing credentials remain completely untouched and local, while production application binaries undergo verifiable, reproducible multi-layer code protection with honest, auditable security reporting.  
-**Current focus:** System B String & Constant Vault — Part 1 Complete (B1 Audit Remediation + AES-256-GCM Runtime Vault + OW2 ASM 9.2 Pre-R8 Transformer + AGP 8.2+ ScopedArtifacts Orchestration + `CHK-VLT-01` Verification; Live Gradle/ART Runtime Validation Deferred to Part 2)
+**Current focus:** System B String & Constant Vault — Part 1 & Part 2 Validated Offline + Live Android 37 ART (Real Java/Groovy, Kotlin DSL `:mobile`, and Multi-Module `:app`+`:core_lib`+`:shared_jvm` APKs + Tamper Rejection)
 
 ## Current Position
 
-Phase: 4 of 7 + System B Part 1 (String & Constant Vault Implemented)  
-Plan: System B Part 1 Complete (`data_protection.enabled: false` baseline untouched; opt-in pre-R8 AES-256-GCM Vault operational offline)  
-Status: Part 1 implemented and verified offline (`419 passed`, `91%` coverage across Python + real JDK 17 / OW2 ASM 9.2 / AGP 8.2.2 JAR compilation + JVM AEAD tamper/concurrency execution + mocked Gradle/DEX checks): remediated all B1 audit findings (vacuous `CHK-VLT-01` PASS guard, `all_app_classes` conflict guard, Version Catalog/`projectDir`/linked-module discovery, literal `@`/Kotlin top-level/raw triple-quote parsing), implemented Java 8 `VaultRuntimeTemplate` (`AES/GCM/NoPadding`, SHA-256 KDF, XOR key shares, unique 96-bit nonces, binary AAD, `long[]` chunking, zero descriptive error strings), OW2 ASM 9.2 bytecode transformer (`LDC`, `<init>`, `<clinit>`, lambdas, `ConstantValue`, `makeConcatWithConstants` desugaring, reflection/annotation/serialization/`R.*` exclusions), AGP `ScopedArtifacts` init-script registrar (`vault_engine.py`), and `CHK-VLT-01` Dalvik opcode/R8-mapping/multidex DEX verifier (`dex.py`, `verify.py`, `adapters/android.py`). Live Android Gradle/R8 and ART device/emulator runtime validation of Vault-protected APKs remain deferred to Part 2 authorization.  
-Last activity: 2026-11-26 — Completed System B Part 1 across Java sources (`appshield/java/**`), `vault_engine.py`, `config.py`, `data_protection.py`, `dex.py`, `verify.py`, `adapters/android.py`, docs, and tests (`419 passed`, `91%` coverage; clean ruff, mypy, bandit, offline build).
+Phase: 4 of 7 + System B Parts 1 & 2 (Real Android Integration & ART Runtime Validated)  
+Plan: System B Part 2 Complete (`data_protection.enabled: false` baseline untouched; pre-R8 AES-256-GCM Vault verified end-to-end on real Gradle/AGP/R8 builds and Android 37 ART)  
+Status: Part 2 completed (`421 passed`, `91%` coverage across `4,674` stmts; clean `ruff check`, `mypy`, `bandit`, and offline `uv build` wheel/sdist): validated baseline vs Vault-protected offline builds across `sample_android_gradle_project` (`A1`/`A2`), `unrelated_android_gradle_project` (`B1`/`B2`), and multi-module `:app`+`:core_lib`+`:shared_jvm`+`vendor_stub.jar` (`C1`–`C4`); fixed real-build `ANEWARRAY` `Class.getMethod` reflection preservation (`AppShieldBytecodeEngine.java`), structural DEX identifier false-positives (`DexVaultEvidence.non_structural_raw_bytes` in `dex.py`), and structural symbol/token redaction checks (`verify.py`); verified all 18 runtime assertions and live DEX tamper rejection (`ExceptionInInitializerError`) on `emulator-5554` (`Pixel_7` API 37 `x86_64`), plus 9 negative/tamper verification scenarios. Physical ARM64 device runtime, numeric constants, encrypted `assets/`, and Keystore TEE binding remain future work.  
+Last activity: 2026-11-26 — Completed System B Part 2 real Android Gradle/R8 integration, live Android 37 ART runtime + tamper validation, Part 2 regression tests (`421 passed`, `91%` coverage), and documentation updates.
 
 Progress: [████████░░] 75%
 
@@ -85,7 +85,7 @@ None.
 ## Session Continuity
 
 Last session: 2026-11-26  
-- [System B Part 1 (B1 Remediation + Cryptographic Vault + ASM + AGP + CHK-VLT-01)]: Remediated B1 audit findings, implemented real AES-256-GCM Java 8 runtime Vault (`VaultRuntimeTemplate` / `VaultClassGenerator` / `VaultCryptoEngine`), OW2 ASM 9.2 pre-R8 transformer (`AppShieldBytecodeEngine`), AGP 8.2+ `ScopedArtifacts` registrar (`AppShieldTransformTask` / `AppShieldInitRegistrar` / `appshield/vault_engine.py`), and upgraded `CHK-VLT-01` Dalvik opcode/R8-mapping/multidex DEX verification (`419 passed`, `91%` coverage). Live Gradle + Android ART runtime validation of Vault APKs deferred to Part 2.
+- [System B Part 1 & Part 2 (Real Android Integration + Live ART Runtime Validation)]: Validated System B end-to-end against real offline Gradle 8.2 / AGP 8.2.2 / R8 8.2.47 builds (Java/Groovy, Kotlin DSL `:mobile`, and 3-module `:app`+`:core_lib`+`:shared_jvm`+external-JAR), fixed real-build `ANEWARRAY` reflection preservation, `DexVaultEvidence.non_structural_raw_bytes`, and structural redaction checks, confirmed 18 runtime assertions and live DEX tamper rejection on `Pixel_7` Android API 37 ART, verified 9 negative/tamper scenarios, and passed full quality gates (`421 passed`, `91%` coverage, clean ruff/mypy/bandit/offline build).
 
-Stopped at: Completed System B Part 1 implementation, JVM 17/ASM/DEX tests, static gates, and documentation (`419 passed`, `91%` coverage; clean ruff, mypy, bandit, offline build).
+Stopped at: Completed System B Part 2 real-build validation, live ART runtime + tamper tests, Part 2 regression suite, and documentation sync.
 Resume file: None

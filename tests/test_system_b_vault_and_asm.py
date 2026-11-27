@@ -1290,3 +1290,335 @@ android {
     assert "E2E_SYSB_SECRET_999" not in (out_dir / "audit_report.json").read_text(
         encoding="utf-8"
     )
+
+
+def test_part2_reflection_anearray_getmethod_and_truncated_vault_payload(
+    tmp_path: Path,
+) -> None:
+    """
+    Part 2 regression tests:
+    1) Class.getMethod(name) / Class.getDeclaredMethod(name, ...) emitting ANEWARRAY
+       Class[] varargs preserve string literals in bytecode via reflection heuristics.
+    2) Truncating the encrypted Vault c0 long[] payload causes terse IllegalStateException
+       with getMessage() == null instead of corrupted string decoding.
+    """
+    asm_jars = find_offline_asm_jars()
+    core_jar = build_vault_core_jar(
+        tmp_path / "vault_core.jar", work_dir=tmp_path / "cw"
+    )
+
+    app_src = tmp_path / "app_src"
+    pkg_dir = app_src / "com" / "acme" / "part2reg"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "ReflApp.java").write_text(
+        """package com.acme.part2reg;
+import java.lang.reflect.Method;
+
+public class ReflApp {
+    public String annotatedMethod() {
+        return "SECRET_IN_ANNOTATED_METHOD";
+    }
+
+    public String twoArgsMethod(String s) {
+        return "SIBLING_ENCRYPTED_P2:" + s;
+    }
+
+    public String run() throws Exception {
+        Method m1 = ReflApp.class.getMethod("annotatedMethod");
+        Method m2 = ReflApp.class.getDeclaredMethod("twoArgsMethod", String.class);
+        return m1.invoke(this) + "|" + m2.invoke(this, "TRUNCATED_TEST_VAL");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+    app_classes = tmp_path / "app_classes"
+    _compile_java_dir(app_src, app_classes, release="17")
+
+    vault_cls_name = "com.appshield.vp2reg.VaultP2"
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        json.dumps(
+            {
+                "selection_mode": "all_app_classes",
+                "app_packages": ["com.acme.part2reg"],
+                "max_string_length_bytes": 16384,
+                "concat_mode": "desugar",
+                "fail_on_unsupported": True,
+                "vault_class_name": vault_cls_name,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_jar = tmp_path / "transformed.jar"
+    ledger_path = tmp_path / "ledger.json"
+    ledger = run_bytecode_transform_cli(
+        core_jar=core_jar,
+        asm_jars=asm_jars,
+        policy_file=policy_path,
+        out_jar=out_jar,
+        ledger_file=ledger_path,
+        input_dirs=[app_classes],
+    )
+
+    assert "annotatedMethod" in ledger.reflection_preserved_plaintext
+    assert "twoArgsMethod" in ledger.reflection_preserved_plaintext
+    assert "SECRET_IN_ANNOTATED_METHOD" in ledger.targets_plaintext
+    assert "SIBLING_ENCRYPTED_P2:" in ledger.targets_plaintext
+    assert "TRUNCATED_TEST_VAL" in ledger.targets_plaintext
+
+    with zipfile.ZipFile(out_jar, "r") as zf:
+        refl_bytes = zf.read("com/acme/part2reg/ReflApp.class")
+    assert b"annotatedMethod" in refl_bytes
+    assert b"twoArgsMethod" in refl_bytes
+    assert b"SECRET_IN_ANNOTATED_METHOD" not in refl_bytes
+    assert b"TRUNCATED_TEST_VAL" not in refl_bytes
+
+    driver_src = tmp_path / "driver_src"
+    driver_src.mkdir()
+    (driver_src / "Part2VaultDriver.java").write_text(
+        f"""import com.acme.part2reg.ReflApp;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import org.objectweb.asm.*;
+
+public class Part2VaultDriver {{
+    public static void main(String[] args) throws Exception {{
+        ReflApp app = new ReflApp();
+        String out = app.run();
+        if (!"SECRET_IN_ANNOTATED_METHOD|SIBLING_ENCRYPTED_P2:TRUNCATED_TEST_VAL".equals(out)) {{
+            throw new AssertionError("Unexpected runtime output: " + out);
+        }}
+
+        byte[] origVault = Part2VaultDriver.class.getResourceAsStream(
+            "/{vault_cls_name.replace(".", "/")}.class"
+        ).readAllBytes();
+        ClassReader cr = new ClassReader(origVault);
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES);
+        int[] replaced = new int[1];
+        cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {{
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] ex) {{
+                MethodVisitor mv = super.visitMethod(access, name, desc, sig, ex);
+                if (!"c0".equals(name)) return mv;
+                replaced[0]++;
+                return new MethodVisitor(Opcodes.ASM9, mv) {{
+                    @Override
+                    public void visitCode() {{
+                        super.visitCode();
+                        super.visitInsn(Opcodes.ICONST_1);
+                        super.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_LONG);
+                        super.visitInsn(Opcodes.ARETURN);
+                        super.visitMaxs(1, 0);
+                        super.visitEnd();
+                    }}
+                    @Override public void visitInsn(int o) {{}}
+                    @Override public void visitIntInsn(int o, int operand) {{}}
+                    @Override public void visitLdcInsn(Object v) {{}}
+                    @Override public void visitVarInsn(int o, int v) {{}}
+                    @Override public void visitMaxs(int mS, int mL) {{}}
+                    @Override public void visitEnd() {{}}
+                }};
+            }}
+        }}, ClassReader.EXPAND_FRAMES);
+        if (replaced[0] != 1) throw new AssertionError("Expected c0 match");
+
+        final byte[] truncatedVaultBytes = cw.toByteArray();
+        ClassLoader loader = new ClassLoader(Part2VaultDriver.class.getClassLoader()) {{
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {{
+                if ("{vault_cls_name}".equals(name)) {{
+                    Class<?> defined = defineClass(name, truncatedVaultBytes, 0, truncatedVaultBytes.length);
+                    if (resolve) resolveClass(defined);
+                    return defined;
+                }}
+                return super.loadClass(name, resolve);
+            }}
+        }};
+        Class<?> brokenVault = loader.loadClass("{vault_cls_name}");
+        Method decode = brokenVault.getMethod("d", int.class);
+        try {{
+            decode.invoke(null, 0);
+            throw new AssertionError("Truncated payload did not throw!");
+        }} catch (InvocationTargetException ite) {{
+            Throwable root = ite.getCause();
+            if (!(root instanceof IllegalStateException) || root.getMessage() != null) {{
+                throw new AssertionError("Expected terse IllegalStateException(null), got: " + root);
+            }}
+        }}
+        System.out.println("PART2_REFL_AND_TRUNC_OK");
+    }}
+}}
+""",
+        encoding="utf-8",
+    )
+    driver_classes = tmp_path / "driver_classes"
+    tc = find_jdk17_toolchain()
+    driver_classes.mkdir(parents=True, exist_ok=True)
+    cp_sep = ";" if os.name == "nt" else ":"
+    subprocess.run(
+        [
+            str(tc.javac_bin),
+            "--release",
+            "17",
+            "-cp",
+            cp_sep.join([str(out_jar), *(str(j) for j in asm_jars)]),
+            "-d",
+            str(driver_classes),
+            str(driver_src / "Part2VaultDriver.java"),
+        ],
+        check=True,
+        shell=False,
+    )
+    run_res = _run_java(
+        [driver_classes, out_jar, *asm_jars],
+        "Part2VaultDriver",
+    )
+    assert "PART2_REFL_AND_TRUNC_OK" in run_res.stdout
+
+
+def test_part2_dex_non_structural_bytes_and_redaction_precision(
+    tmp_path: Path,
+) -> None:
+    """
+    Part 2 regression tests:
+    1) Single-byte target literal 'A' encrypted in Vault is NOT false-flagged when 'A'
+       exists only as a structural R8 method/type/field identifier in DEX string_ids,
+       yet STILL fails CHK-VLT-01 if 'A' exists in a Dalvik const-string instruction.
+    2) Redaction check allows structural symbol names ('annotatedMethod') and static
+       schema tokens ('Vault') while failing when a real target leaks in reason text.
+    """
+    orig_vault = "com.appshield.v999.VaultP2"
+    obf_vault = "a.b.c"
+    mapping_txt = tmp_path / "mapping.txt"
+    mapping_txt.write_text(
+        f"# compiler: R8\n"
+        f"{orig_vault} -> {obf_vault}:\n"
+        f"    java.lang.String d(int) -> A\n"
+        f"com.acme.part2.AppRuntimeSuite -> a.b.C:\n",
+        encoding="utf-8",
+    )
+    mapping_summary = parse_r8_mapping(mapping_txt)
+    engine = VerificationEngine(project_name="Part2Precision")
+    cfg = DataProtectionConfig(enabled=True, selection_mode="all_app_classes")
+
+    # 1a. Structural method name 'A' in method_ids only -> non_structural_raw_bytes excludes it -> PASS
+    dex_struct_only = _create_dex_with_vault_and_opcodes(
+        class_descriptors=[f"L{obf_vault.replace('.', '/')};", "La/b/C;"],
+        string_literals=["AES/GCM/NoPadding", "A"],
+        invoke_method_owner_and_name=(f"L{obf_vault.replace('.', '/')};", "A"),
+    )
+    apk_struct_only = _package_apk(
+        {"classes.dex": dex_struct_only}, tmp_path / "struct_only.apk"
+    )
+    ev_struct = inspect_apk_dex_vault_evidence(
+        apk_struct_only, target_vault_descriptors={f"L{obf_vault.replace('.', '/')};"}
+    )
+    assert b"A" not in ev_struct.non_structural_raw_bytes
+    assert b"A" not in ev_struct.const_string_raw_bytes
+
+    ledger_ok = VaultTransformLedger(
+        vault_applied=True,
+        vault_class=orig_vault,
+        vault_descriptor=f"L{orig_vault.replace('.', '/')};",
+        entries_count=2,
+        transformed_calls_count=2,
+        classes_visited_count=1,
+        classes_transformed_count=1,
+        platform_skipped_count=0,
+        third_party_skipped_count=0,
+        generated_skipped_count=0,
+        unclassified_skipped_count=0,
+        unsupported_count=0,
+        counts_by_category={"eligible": 2},
+        targets_plaintext=("A", "Vault"),
+        diagnostics=(
+            {
+                "rule_id": "SP-ENC-01",
+                "class_name": "com.acme.part2.AppRuntimeSuite",
+                "symbol_name": "annotatedMethod",
+                "reason_code": "encrypted",
+                "reason": "Encrypted string literal for annotatedMethod inside Vault",
+                "remediation": "none",
+            },
+        ),
+    )
+    res_pass = engine.check_vlt_01(
+        apk_struct_only,
+        cfg,
+        vault_ledger=ledger_ok,
+        mapping_summary=mapping_summary,
+        transform_expected=True,
+    )
+    assert res_pass.status == "PASS"
+    assert res_pass.outcome == "VERIFIED"
+
+    # 1b. Same 'A' loaded via Dalvik const-string instruction -> MUST FAIL
+    all_str_sorted = sorted(
+        {
+            "AES/GCM/NoPadding",
+            "A",
+            f"L{obf_vault.replace('.', '/')};",
+            "La/b/C;",
+            "V",
+            "Ljava/lang/String;",
+        },
+        key=lambda s: encode_mutf8(s),
+    )
+    dex_const_leak = _create_dex_with_vault_and_opcodes(
+        class_descriptors=[f"L{obf_vault.replace('.', '/')};", "La/b/C;"],
+        string_literals=["AES/GCM/NoPadding", "A"],
+        const_string_indices=[all_str_sorted.index("A")],
+        invoke_method_owner_and_name=(f"L{obf_vault.replace('.', '/')};", "A"),
+    )
+    apk_const_leak = _package_apk(
+        {"classes.dex": dex_const_leak}, tmp_path / "const_leak.apk"
+    )
+    res_leak = engine.check_vlt_01(
+        apk_const_leak,
+        cfg,
+        vault_ledger=ledger_ok,
+        mapping_summary=mapping_summary,
+        transform_expected=True,
+    )
+    assert res_leak.status == "FAIL"
+    assert res_leak.details["leaks_detected_count"] >= 1
+
+    # 2. Real unredacted target plaintext in diagnostic reason text -> MUST FAIL
+    ledger_diag_leak = VaultTransformLedger(
+        vault_applied=True,
+        vault_class=orig_vault,
+        vault_descriptor=f"L{orig_vault.replace('.', '/')};",
+        entries_count=1,
+        transformed_calls_count=1,
+        classes_visited_count=1,
+        classes_transformed_count=1,
+        platform_skipped_count=0,
+        third_party_skipped_count=0,
+        generated_skipped_count=0,
+        unclassified_skipped_count=0,
+        unsupported_count=0,
+        counts_by_category={"eligible": 1},
+        targets_plaintext=("REAL_SECRET_LEAK_TOKEN",),
+        diagnostics=(
+            {
+                "rule_id": "SP-ENC-01",
+                "class_name": "com.acme.part2.AppRuntimeSuite",
+                "symbol_name": "foo",
+                "reason_code": "encrypted",
+                "reason": "Leaked value REAL_SECRET_LEAK_TOKEN in diagnostic reason",
+                "remediation": "none",
+            },
+        ),
+    )
+    res_diag_leak = engine.check_vlt_01(
+        apk_struct_only,
+        cfg,
+        vault_ledger=ledger_diag_leak,
+        mapping_summary=mapping_summary,
+        transform_expected=True,
+    )
+    assert res_diag_leak.status == "FAIL"
+    assert res_diag_leak.outcome == "FAILED"
+    assert "REAL_SECRET_LEAK_TOKEN" not in json.dumps(res_diag_leak.details)
