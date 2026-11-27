@@ -1320,6 +1320,11 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         metadata={
                             "signature_type": signing_res.signature_type,
                             "is_aligned": str(signing_res.is_aligned),
+                            "build_succeeded": "False",
+                            "is_symbol_verified": str(verification_report.is_symbol_verified),
+                            "is_vault_protected": "False",
+                            "vault_verification_status": verification_report.vault_verification_status,
+                            "protection_tier": verification_report.protection_tier,
                             "is_verified_protected": "False",
                             "verification_status": verification_report.verification_status,
                             "is_simulated": "True",
@@ -1327,6 +1332,9 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         verification_report=verification_report,
                         audit_report_path=audit_report_dest,
                         is_verified_protected=False,
+                        is_vault_protected=False,
+                        vault_verification_status=verification_report.vault_verification_status,
+                        protection_tier=verification_report.protection_tier,
                     )
 
                 # Protected release acceptance and consistent fail_on_check_failure policy
@@ -1342,6 +1350,11 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     "is_aligned": str(signing_res.is_aligned),
                     "r8_mapping_found": "True",
                     "r8_mapping_path": str(mapping_file),
+                    "build_succeeded": str(verification_report.build_succeeded),
+                    "is_symbol_verified": str(verification_report.is_symbol_verified),
+                    "is_vault_protected": str(verification_report.is_vault_protected),
+                    "vault_verification_status": verification_report.vault_verification_status,
+                    "protection_tier": verification_report.protection_tier,
                     "verification_status": verification_report.verification_status,
                     "policy_status": policy.status_label,
                     "is_simulated": "False",
@@ -1395,6 +1408,9 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         verification_report=verification_report,
                         audit_report_path=audit_report_dest,
                         is_verified_protected=True,
+                        is_vault_protected=verification_report.is_vault_protected,
+                        vault_verification_status=verification_report.vault_verification_status,
+                        protection_tier=verification_report.protection_tier,
                     )
 
                 logs.append(policy.message)
@@ -1411,6 +1427,9 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     verification_report=verification_report,
                     audit_report_path=audit_report_dest,
                     is_verified_protected=False,
+                    is_vault_protected=False,
+                    vault_verification_status=verification_report.vault_verification_status,
+                    protection_tier=verification_report.protection_tier,
                 )
         except (OverwriteError, SourceImmutabilityError):
             raise

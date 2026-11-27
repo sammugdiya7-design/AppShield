@@ -222,6 +222,8 @@ class ModuleInfo:
     linked_to_app: bool = True
     project_dependencies: list[str] = field(default_factory=list)
     declared_namespace: str | None = None
+    source_packages: list[str] = field(default_factory=list)
+    source_classes: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -245,11 +247,19 @@ class MultiModuleDiscoveryResult:
 
     def to_summary_dict(self) -> dict[str, Any]:
         """Serialize module discovery and coverage model cleanly for verification reports."""
+        excluded_mods = [m.module_path for m in self.modules if not m.policy_selected]
+        included_mods = [
+            m.module_path
+            for m in self.modules
+            if m.policy_selected and (m.module_type == "android_app" or m.linked_to_app)
+        ]
         return {
             "app_modules": self.app_modules,
             "library_modules": self.library_modules,
             "dynamic_feature_modules": self.dynamic_feature_modules,
             "other_jvm_modules": self.other_jvm_modules,
+            "included_modules": included_mods,
+            "excluded_modules": excluded_mods,
             "agp_ownership_scope": self.agp_ownership_scope,
             "expected_instrumentation_scope": self.expected_instrumentation_scope,
             "coverage_status": self.coverage_status,
@@ -741,12 +751,13 @@ def _parse_project_dependencies(build_text: str) -> list[str]:
     return deps
 
 
-def _scan_module_languages(
+def _scan_module_sources(
     module_dir: Path, build_text: str, plugins: set[str] | None = None
-) -> tuple[list[str], int, set[str]]:
-    """Detect Java/Kotlin sources, file count, and source packages (excluding tests/debug)."""
+) -> tuple[list[str], int, set[str], list[str]]:
+    """Detect Java/Kotlin sources, file count, source packages, and top-level FQCNs."""
     langs: set[str] = set()
     pkgs: set[str] = set()
+    classes: set[str] = set()
     source_count = 0
 
     if re.search(r"org\.jetbrains\.kotlin|kotlin\s*\(", build_text) or (
@@ -772,13 +783,41 @@ def _scan_module_languages(
             else:
                 continue
 
-            for line in src_file.read_text(encoding="utf-8", errors="replace").splitlines()[:40]:
+            raw_text = src_file.read_text(encoding="utf-8", errors="replace")
+            pkg_name = ""
+            for line in raw_text.splitlines()[:40]:
                 pkg_m = PACKAGE_DECL_RE.match(line)
                 if pkg_m:
-                    pkgs.add(pkg_m.group(1))
+                    pkg_name = pkg_m.group(1)
+                    pkgs.add(pkg_name)
                     break
 
-    return sorted(langs), source_count, pkgs
+            stripped = _strip_comments(raw_text)
+            found_type = False
+            for type_m in TYPE_DECL_RE.finditer(stripped):
+                t_name = type_m.group(1)
+                fqcn = f"{pkg_name}.{t_name}" if pkg_name else t_name
+                classes.add(fqcn)
+                found_type = True
+            if suffix == ".kt":
+                kt_file_cls = f"{src_file.stem}Kt"
+                kt_fqcn = f"{pkg_name}.{kt_file_cls}" if pkg_name else kt_file_cls
+                classes.add(kt_fqcn)
+            elif not found_type:
+                stem_fqcn = f"{pkg_name}.{src_file.stem}" if pkg_name else src_file.stem
+                classes.add(stem_fqcn)
+
+    return sorted(langs), source_count, pkgs, sorted(classes)
+
+
+def _scan_module_languages(
+    module_dir: Path, build_text: str, plugins: set[str] | None = None
+) -> tuple[list[str], int, set[str]]:
+    """Detect Java/Kotlin sources, file count, and source packages (excluding tests/debug)."""
+    langs, source_count, pkgs, _ = _scan_module_sources(
+        module_dir, build_text, plugins=plugins
+    )
+    return langs, source_count, pkgs
 
 
 def _detect_root_agp_ownership(
@@ -897,13 +936,13 @@ def discover_android_modules(
         mtype, agp_applied, has_local_ver, uses_components = _detect_module_type(
             build_text, catalog_plugins=catalog_plugins
         )
-        languages, src_count, src_pkgs = _scan_module_languages(
+        languages, src_count, src_pkgs, src_classes = _scan_module_sources(
             mod_dir, build_text, plugins=plugins
         )
         ns = _extract_module_namespace(build_text)
+        mod_pkgs = set(src_pkgs)
         if ns:
-            discovered_packages.add(ns)
-        discovered_packages.update(src_pkgs)
+            mod_pkgs.add(ns)
 
         proj_deps = _parse_project_dependencies(build_text)
         deps_by_module[mod_path] = proj_deps
@@ -925,6 +964,8 @@ def discover_android_modules(
                 "src_count": src_count,
                 "proj_deps": proj_deps,
                 "namespace": ns,
+                "source_packages": sorted(mod_pkgs),
+                "source_classes": src_classes,
             }
         )
 
@@ -943,6 +984,14 @@ def discover_android_modules(
         mod_path = meta["module_path"]
         is_app = meta["module_type"] == "android_app"
         linked = True if is_app else (mod_path in reachable_modules)
+        # Collect app_packages strictly from active, policy-selected, reachable modules
+        # so excluded or unlinked modules do not inject packages into app_packages.
+        if (
+            meta["selected"]
+            and linked
+            and meta["module_type"] not in ("unknown", "android_dynamic_feature")
+        ):
+            discovered_packages.update(meta["source_packages"])
         modules.append(
             ModuleInfo(
                 module_path=mod_path,
@@ -960,6 +1009,8 @@ def discover_android_modules(
                 linked_to_app=linked,
                 project_dependencies=meta["proj_deps"],
                 declared_namespace=meta["namespace"],
+                source_packages=meta["source_packages"],
+                source_classes=meta["source_classes"],
             )
         )
 

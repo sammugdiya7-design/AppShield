@@ -105,6 +105,13 @@ public final class AppShieldBytecodeEngine {
         public final List<String> excludePackages;
         public final List<String> excludeClasses;
         public final List<Pattern> excludePatterns;
+        public final List<String> includedModules;
+        public final Set<String> excludedModules;
+        public final List<String> uncoveredModules;
+        public final Map<String, String> excludedModuleDirs;
+        public final Map<String, String> includedModuleDirs;
+        public final Map<String, String> classToModule;
+        public final Map<String, String> packageToModule;
         public final int maxStringLengthBytes;
         public final String concatMode;
         public final boolean failOnUnsupported;
@@ -125,12 +132,48 @@ public final class AppShieldBytecodeEngine {
                 patterns.add(Pattern.compile(p));
             }
             this.excludePatterns = List.copyOf(patterns);
+            this.includedModules = asStringList(raw.get("included_modules"));
+            this.excludedModules = Set.copyOf(asStringList(raw.get("excluded_modules")));
+            this.uncoveredModules = asStringList(raw.get("uncovered_modules"));
+            Map<String, String> exclDirs = new LinkedHashMap<>();
+            for (Map.Entry<String, String> e : asStringMap(raw.get("excluded_module_dirs")).entrySet()) {
+                exclDirs.put(e.getKey(), normalizeDirPath(e.getValue()));
+            }
+            this.excludedModuleDirs = Map.copyOf(exclDirs);
+            Map<String, String> inclDirs = new LinkedHashMap<>();
+            for (Map.Entry<String, String> e : asStringMap(raw.get("included_module_dirs")).entrySet()) {
+                inclDirs.put(e.getKey(), normalizeDirPath(e.getValue()));
+            }
+            this.includedModuleDirs = Map.copyOf(inclDirs);
+            this.classToModule = asStringMap(raw.get("class_to_module"));
+            this.packageToModule = asStringMap(raw.get("package_to_module"));
             Object maxLenObj = raw.get("max_string_length_bytes");
             this.maxStringLengthBytes = maxLenObj instanceof Number ? ((Number) maxLenObj).intValue() : 16384;
             this.concatMode = asString(raw.get("concat_mode"), "desugar");
             this.failOnUnsupported = Boolean.TRUE.equals(raw.get("fail_on_unsupported"));
             this.vaultClassName = asString(raw.get("vault_class_name"), "com.appshield.vault.generated.AppShieldVault");
             this.vaultInternalName = this.vaultClassName.replace('.', '/');
+        }
+
+        private static String normalizeDirPath(String raw) {
+            String p = raw.replace('\\', '/');
+            while (p.endsWith("/")) {
+                p = p.substring(0, p.length() - 1);
+            }
+            return p;
+        }
+
+        private static Map<String, String> asStringMap(Object obj) {
+            if (!(obj instanceof Map<?, ?>)) {
+                return Map.of();
+            }
+            Map<String, String> res = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) obj).entrySet()) {
+                if (e.getKey() instanceof String && e.getValue() instanceof String) {
+                    res.put((String) e.getKey(), (String) e.getValue());
+                }
+            }
+            return Map.copyOf(res);
         }
 
         private static String asString(Object obj, String dflt) {
@@ -177,8 +220,11 @@ public final class AppShieldBytecodeEngine {
     private int thirdPartySkippedCount = 0;
     private int generatedSkippedCount = 0;
     private int unclassifiedSkippedCount = 0;
+    private int moduleExcludedSkippedCount = 0;
     private int unsupportedCount = 0;
     private int diagCounter = 1;
+    private final Set<String> transformedModules = new LinkedHashSet<>();
+    private final Set<String> skippedModules = new LinkedHashSet<>();
 
     public AppShieldBytecodeEngine(PolicyConfig policy) {
         this.policy = policy;
@@ -251,8 +297,9 @@ public final class AppShieldBytecodeEngine {
                         continue;
                     }
                     byte[] raw = Files.readAllBytes(p);
+                    String dirModule = resolveInputSourceModule(dir);
                     byte[] outBytes = entryName.endsWith(".class")
-                            ? processClassBytes(entryName, raw, false)
+                            ? processClassBytes(entryName, raw, false, dirModule)
                             : raw;
                     writeJarEntry(jos, entryName, outBytes);
                 }
@@ -263,6 +310,8 @@ public final class AppShieldBytecodeEngine {
                 if (jarFile == null || !jarFile.isFile()) {
                     continue;
                 }
+                String jarModule = resolveInputSourceModule(jarFile);
+                boolean isExternal = (jarModule == null) && isLikelyExternalJar(jarFile);
                 try (JarFile jf = new JarFile(jarFile)) {
                     List<String> entryNames = new ArrayList<>();
                     Enumeration<JarEntry> en = jf.entries();
@@ -281,9 +330,8 @@ public final class AppShieldBytecodeEngine {
                         try (InputStream is = jf.getInputStream(jf.getEntry(entryName))) {
                             raw = is.readAllBytes();
                         }
-                        boolean isExternal = isLikelyExternalJar(jarFile);
                         byte[] outBytes = entryName.endsWith(".class")
-                                ? processClassBytes(entryName, raw, isExternal)
+                                ? processClassBytes(entryName, raw, isExternal, jarModule)
                                 : raw;
                         writeJarEntry(jos, entryName, outBytes);
                     }
@@ -319,13 +367,68 @@ public final class AppShieldBytecodeEngine {
         jos.closeEntry();
     }
 
+    private String resolveInputSourceModule(File path) {
+        if (path == null) {
+            return null;
+        }
+        String norm = PolicyConfig.normalizeDirPath(path.getAbsolutePath());
+        String bestMod = null;
+        int bestLen = -1;
+        for (Map.Entry<String, String> e : policy.excludedModuleDirs.entrySet()) {
+            String dir = e.getValue();
+            if (!dir.isEmpty() && (norm.equals(dir) || norm.startsWith(dir + "/build/") || norm.startsWith(dir + "/"))) {
+                if (dir.length() > bestLen) {
+                    bestLen = dir.length();
+                    bestMod = e.getKey();
+                }
+            }
+        }
+        for (Map.Entry<String, String> e : policy.includedModuleDirs.entrySet()) {
+            String dir = e.getValue();
+            if (!dir.isEmpty() && (norm.equals(dir) || norm.startsWith(dir + "/build/") || norm.startsWith(dir + "/"))) {
+                if (dir.length() > bestLen) {
+                    bestLen = dir.length();
+                    bestMod = e.getKey();
+                }
+            }
+        }
+        return bestMod;
+    }
+
+    private String resolveClassModule(String dottedName, String inputSourceModule) {
+        if (inputSourceModule != null) {
+            return inputSourceModule;
+        }
+        String directCls = policy.classToModule.get(dottedName);
+        if (directCls != null) {
+            return directCls;
+        }
+        int dollar = dottedName.indexOf('$');
+        if (dollar > 0) {
+            String outerCls = policy.classToModule.get(dottedName.substring(0, dollar));
+            if (outerCls != null) {
+                return outerCls;
+            }
+        }
+        String bestMod = null;
+        int bestPkgLen = -1;
+        for (Map.Entry<String, String> e : policy.packageToModule.entrySet()) {
+            String pkg = e.getKey();
+            if (matchesPackageRule(dottedName, pkg) && pkg.length() > bestPkgLen) {
+                bestPkgLen = pkg.length();
+                bestMod = e.getValue();
+            }
+        }
+        return bestMod;
+    }
+
     private static boolean isLikelyExternalJar(File jarFile) {
         String p = jarFile.getAbsolutePath().replace('\\', '/').toLowerCase();
         // Gradle dependency caches hold third-party AAR/JAR artifacts; project libs live under /build/
         return p.contains("/.gradle/caches/") || p.contains("/transforms-");
     }
 
-    private byte[] processClassBytes(String entryName, byte[] rawBytes, boolean fromExternalJar) {
+    private byte[] processClassBytes(String entryName, byte[] rawBytes, boolean fromExternalJar, String inputSourceModule) {
         if (rawBytes == null || rawBytes.length < 10) {
             return rawBytes;
         }
@@ -355,7 +458,8 @@ public final class AppShieldBytecodeEngine {
             return rawBytes;
         }
 
-        String ownership = classifyOwnership(dottedName, fromExternalJar);
+        String resolvedModule = resolveClassModule(dottedName, inputSourceModule);
+        String ownership = classifyOwnership(dottedName, fromExternalJar, resolvedModule);
         if ("android_platform".equals(ownership)) {
             platformSkippedCount++;
             incCategory("out_of_scope");
@@ -376,6 +480,23 @@ public final class AppShieldBytecodeEngine {
             } else {
                 incCategory("explicitly_excluded");
             }
+            if (resolvedModule != null && policy.excludedModules.contains(resolvedModule)) {
+                skippedModules.add(resolvedModule);
+            }
+            return rawBytes;
+        }
+        if ("module_excluded".equals(ownership)
+                || (resolvedModule != null && policy.excludedModules.contains(resolvedModule))) {
+            moduleExcludedSkippedCount++;
+            if (resolvedModule != null) {
+                skippedModules.add(resolvedModule);
+            }
+            incCategory("explicitly_excluded");
+            addDiag("explicitly_excluded", "MODULE_EXCLUDED_BY_POLICY", "info",
+                    dottedName, null,
+                    "Skipped class owned by excluded module '" + (resolvedModule != null ? resolvedModule : "unknown") + "'.",
+                    "Remove module from 'data_protection.exclude_modules' to instrument it.",
+                    false, null, null);
             return rawBytes;
         }
         if ("unclassified".equals(ownership) && !isExplicitlyIncludedClassOrPkg(dottedName)) {
@@ -500,6 +621,11 @@ public final class AppShieldBytecodeEngine {
             cn.accept(cw);
             byte[] outBytes = cw.toByteArray();
             classesTransformed++;
+            if (resolvedModule != null) {
+                transformedModules.add(resolvedModule);
+            } else if (!policy.includedModules.isEmpty()) {
+                transformedModules.add(policy.includedModules.get(0));
+            }
             return outBytes;
         } catch (MethodTooLargeException ex) {
             unsupportedCount++;
@@ -1026,7 +1152,7 @@ public final class AppShieldBytecodeEngine {
         clinit.instructions.insert(prefix);
     }
 
-    private String classifyOwnership(String dottedName, boolean fromExternalJar) {
+    private String classifyOwnership(String dottedName, boolean fromExternalJar, String resolvedModule) {
         for (String prefix : ANDROID_PLATFORM_PREFIXES) {
             if (dottedName.startsWith(prefix)) {
                 return "android_platform";
@@ -1040,11 +1166,17 @@ public final class AppShieldBytecodeEngine {
                 return "external_maven_dependency";
             }
         }
+        if (resolvedModule != null && policy.excludedModules.contains(resolvedModule)) {
+            return "module_excluded";
+        }
         if (!policy.appPackages.isEmpty()) {
             for (String appPkg : policy.appPackages) {
                 if (matchesPackageRule(dottedName, appPkg)) {
                     return "app_owned";
                 }
+            }
+            if (resolvedModule != null && policy.includedModules.contains(resolvedModule)) {
+                return "app_owned";
             }
             return fromExternalJar ? "external_maven_dependency" : "unclassified";
         }
@@ -1266,7 +1398,23 @@ public final class AppShieldBytecodeEngine {
         ledger.put("third_party_skipped_count", thirdPartySkippedCount);
         ledger.put("generated_skipped_count", generatedSkippedCount);
         ledger.put("unclassified_skipped_count", unclassifiedSkippedCount);
+        ledger.put("module_excluded_skipped_count", moduleExcludedSkippedCount);
         ledger.put("unsupported_count", unsupportedCount);
+        List<String> sortedIncluded = new ArrayList<>(policy.includedModules);
+        sortedIncluded.sort(String::compareTo);
+        List<String> sortedExcluded = new ArrayList<>(policy.excludedModules);
+        sortedExcluded.sort(String::compareTo);
+        List<String> sortedTransformedMods = new ArrayList<>(transformedModules);
+        sortedTransformedMods.sort(String::compareTo);
+        List<String> sortedSkippedMods = new ArrayList<>(skippedModules);
+        sortedSkippedMods.sort(String::compareTo);
+        List<String> sortedUncoveredMods = new ArrayList<>(policy.uncoveredModules);
+        sortedUncoveredMods.sort(String::compareTo);
+        ledger.put("included_modules", sortedIncluded);
+        ledger.put("excluded_modules", sortedExcluded);
+        ledger.put("transformed_modules", sortedTransformedMods);
+        ledger.put("skipped_modules", sortedSkippedMods);
+        ledger.put("uncovered_modules", sortedUncoveredMods);
         ledger.put("counts_by_category", countsByCategory);
         ledger.put("targets_base64", b64Targets);
         ledger.put("concat_fragments_base64", b64ConcatFrags);

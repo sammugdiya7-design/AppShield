@@ -109,6 +109,12 @@ class VaultTransformLedger:
     concat_fragments_plaintext: tuple[str, ...] = field(default=(), repr=False)
     reflection_preserved_plaintext: tuple[str, ...] = field(default=(), repr=False)
     diagnostics: tuple[dict[str, Any], ...] = field(default=())
+    module_excluded_skipped_count: int = 0
+    included_modules: tuple[str, ...] = ()
+    excluded_modules: tuple[str, ...] = ()
+    transformed_modules: tuple[str, ...] = ()
+    skipped_modules: tuple[str, ...] = ()
+    uncovered_modules: tuple[str, ...] = ()
 
     def to_redacted_summary(self) -> dict[str, Any]:
         """Serialize strictly redacted telemetry suitable for reports and metadata."""
@@ -124,7 +130,13 @@ class VaultTransformLedger:
             "third_party_skipped_count": self.third_party_skipped_count,
             "generated_skipped_count": self.generated_skipped_count,
             "unclassified_skipped_count": self.unclassified_skipped_count,
+            "module_excluded_skipped_count": self.module_excluded_skipped_count,
             "unsupported_count": self.unsupported_count,
+            "included_modules": list(self.included_modules),
+            "excluded_modules": list(self.excluded_modules),
+            "transformed_modules": list(self.transformed_modules),
+            "skipped_modules": list(self.skipped_modules),
+            "uncovered_modules": list(self.uncovered_modules),
             "counts_by_category": dict(self.counts_by_category),
             "targets_count": len(self.targets_plaintext),
             "concat_fragments_count": len(self.concat_fragments_plaintext),
@@ -579,6 +591,37 @@ def build_transform_policy_payload(
     app_packages = (
         list(module_discovery.app_packages) if module_discovery is not None else []
     )
+    included_modules: list[str] = []
+    excluded_modules: list[str] = []
+    uncovered_modules: list[str] = []
+    excluded_module_dirs: dict[str, str] = {}
+    included_module_dirs: dict[str, str] = {}
+    class_to_module: dict[str, str] = {}
+    package_to_module: dict[str, str] = {}
+
+    if module_discovery is not None:
+        uncovered_modules = list(module_discovery.uncovered_modules)
+        pkg_owners: dict[str, set[str]] = {}
+        for mod in module_discovery.modules:
+            norm_dir = str(mod.module_dir.resolve()).replace("\\", "/")
+            is_included = mod.policy_selected and (
+                mod.module_type == "android_app" or mod.linked_to_app
+            )
+            if not mod.policy_selected:
+                excluded_modules.append(mod.module_path)
+                excluded_module_dirs[mod.module_path] = norm_dir
+            elif is_included and mod.module_type != "android_dynamic_feature":
+                included_modules.append(mod.module_path)
+                included_module_dirs[mod.module_path] = norm_dir
+            for cls_fqcn in mod.source_classes:
+                class_to_module.setdefault(cls_fqcn, mod.module_path)
+            for mod_pkg in mod.source_packages:
+                if mod_pkg:
+                    pkg_owners.setdefault(mod_pkg, set()).add(mod.module_path)
+        for mod_pkg, owners in sorted(pkg_owners.items()):
+            if len(owners) == 1:
+                package_to_module[mod_pkg] = next(iter(owners))
+
     chosen_vault_class = select_vault_class_name(
         dp_cfg, class_name_override=vault_class_name
     )
@@ -592,6 +635,13 @@ def build_transform_policy_payload(
         "exclude_packages": list(dp_cfg.exclude_packages),
         "exclude_classes": list(dp_cfg.exclude_classes),
         "exclude_patterns": list(dp_cfg.exclude_patterns),
+        "included_modules": included_modules,
+        "excluded_modules": excluded_modules,
+        "uncovered_modules": uncovered_modules,
+        "excluded_module_dirs": excluded_module_dirs,
+        "included_module_dirs": included_module_dirs,
+        "class_to_module": class_to_module,
+        "package_to_module": package_to_module,
         "max_string_length_bytes": int(dp_cfg.max_string_length_bytes),
         "concat_mode": dp_cfg.concat_mode,
         "fail_on_unsupported": bool(dp_cfg.fail_on_unsupported),
@@ -801,7 +851,23 @@ def load_vault_ledger(ledger_path: Path) -> VaultTransformLedger:
         third_party_skipped_count=int(raw_data.get("third_party_skipped_count", 0)),
         generated_skipped_count=int(raw_data.get("generated_skipped_count", 0)),
         unclassified_skipped_count=int(raw_data.get("unclassified_skipped_count", 0)),
+        module_excluded_skipped_count=int(
+            raw_data.get("module_excluded_skipped_count", 0)
+        ),
         unsupported_count=int(raw_data.get("unsupported_count", 0)),
+        included_modules=tuple(
+            str(m) for m in (raw_data.get("included_modules") or [])
+        ),
+        excluded_modules=tuple(
+            str(m) for m in (raw_data.get("excluded_modules") or [])
+        ),
+        transformed_modules=tuple(
+            str(m) for m in (raw_data.get("transformed_modules") or [])
+        ),
+        skipped_modules=tuple(str(m) for m in (raw_data.get("skipped_modules") or [])),
+        uncovered_modules=tuple(
+            str(m) for m in (raw_data.get("uncovered_modules") or [])
+        ),
         counts_by_category=counts,
         targets_plaintext=_decode_b64_list(
             raw_data.get("targets_base64"), field_name="targets_base64"

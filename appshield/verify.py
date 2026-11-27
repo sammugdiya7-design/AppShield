@@ -123,10 +123,89 @@ class VerificationReport:
     disclaimer: str
 
     @property
+    def build_succeeded(self) -> bool:
+        """Whether an actual toolchain build executed and passed CHK-BLD-01."""
+        is_real = bool(self.artifact.get("is_real_build", True))
+        return is_real and any(
+            c.check_id == "CHK-BLD-01" and c.status == "PASS"
+            for c in self.objective_checks
+        )
+
+    @property
+    def is_symbol_verified(self) -> bool:
+        """Whether dual-evidence R8 symbol renaming passed CHK-SYM-01."""
+        return any(
+            c.check_id == "CHK-SYM-01"
+            and c.status == "PASS"
+            and c.outcome == "VERIFIED"
+            for c in self.objective_checks
+        )
+
+    @property
+    def is_vault_protected(self) -> bool:
+        """
+        Whether System B string Vault protection was enabled, applied, verified
+        in DEX bytecode (CHK-VLT-01 PASS/VERIFIED), and all acceptance checks passed.
+        """
+        if not self.is_verified_protected:
+            return False
+        if not bool(self.artifact.get("data_protection_enabled", False)):
+            return False
+        return any(
+            c.check_id == "CHK-VLT-01"
+            and c.status == "PASS"
+            and c.outcome == "VERIFIED"
+            for c in self.objective_checks
+        )
+
+    @property
+    def vault_verification_status(self) -> str:
+        """Precise System B Vault verification status separate from baseline R8 checks."""
+        dp_enabled = bool(self.artifact.get("data_protection_enabled", False))
+        vlt_chk = next(
+            (c for c in self.objective_checks if c.check_id == "CHK-VLT-01"), None
+        )
+        if not dp_enabled and (vlt_chk is None or vlt_chk.status == "SKIPPED"):
+            return "DISABLED"
+        if self.is_vault_protected:
+            return "VERIFIED"
+        if vlt_chk is None:
+            return "MISSING_EVIDENCE"
+        metric_lower = vlt_chk.observed_metric.lower()
+        if "coverage" in metric_lower or "partial" in metric_lower:
+            return "PARTIAL_COVERAGE"
+        if (
+            vlt_chk.status == "SKIPPED"
+            or vlt_chk.details.get("vault_applied") is False
+            or "unavailable" in metric_lower
+            or "missing" in metric_lower
+            or "disabled" in metric_lower
+            or "no target" in metric_lower
+            or "zero non-empty" in metric_lower
+        ):
+            return "MISSING_EVIDENCE"
+        if vlt_chk.status == "INCONCLUSIVE":
+            return "INCONCLUSIVE"
+        if vlt_chk.status == "FAIL":
+            return "FAILED"
+        return "INCOMPLETE"
+
+    @property
+    def protection_tier(self) -> str:
+        """Explicit protection tier distinguishing R8 baseline vs full Vault + R8."""
+        if self.is_verified_protected and self.is_vault_protected:
+            return "R8_AND_VAULT_PROTECTED"
+        if self.is_verified_protected:
+            return "R8_SYMBOL_ONLY"
+        return "UNVERIFIED"
+
+    @property
     def verification_status(self) -> str:
         """Distinguish verified protection, static-only inspection, unverified warnings, and rejected/incomplete operations."""
         if self.is_verified_protected:
-            return "VERIFIED PROTECTED"
+            if self.is_vault_protected:
+                return "VERIFIED PROTECTED (R8 + System B Vault)"
+            return "VERIFIED PROTECTED (R8 Symbol Obfuscation Only — Vault Disabled)"
         if not self.artifact.get("is_real_build", True):
             return "INCOMPLETE (Simulated Build)"
 
@@ -144,6 +223,10 @@ class VerificationReport:
         static_mandatory = {"CHK-APK-01", "CHK-SYM-01", "CHK-ALN-01"}
         if sig_required:
             static_mandatory.add("CHK-SIG-01")
+        if self.artifact.get("data_protection_enabled", False) or self.artifact.get(
+            "vault_required", False
+        ):
+            static_mandatory.add("CHK-VLT-01")
 
         if any(c.status == "INCONCLUSIVE" for c in self.objective_checks):
             return "REJECTED (Inconclusive Check Evidence)"
@@ -203,6 +286,11 @@ class VerificationReport:
             "generated_at": self.generated_at,
             "artifact": self.artifact,
             "summary": self.summary,
+            "build_succeeded": self.build_succeeded,
+            "is_symbol_verified": self.is_symbol_verified,
+            "is_vault_protected": self.is_vault_protected,
+            "vault_verification_status": self.vault_verification_status,
+            "protection_tier": self.protection_tier,
             "is_verified_protected": self.is_verified_protected,
             "verification_status": self.verification_status,
             "is_installation_ready": self.is_installation_ready,
@@ -302,6 +390,12 @@ def evaluate_verification_policy(
         applicable_mandatory.add("CHK-BLD-01")
     if sig_required:
         applicable_mandatory.add("CHK-SIG-01")
+    vault_required = bool(
+        report.artifact.get("data_protection_enabled", False)
+        or report.artifact.get("vault_required", False)
+    )
+    if vault_required:
+        applicable_mandatory.add("CHK-VLT-01")
 
     checks_by_id = {c.check_id: c for c in report.objective_checks}
     missing_or_failed: list[str] = []
@@ -309,6 +403,8 @@ def evaluate_verification_policy(
         chk = checks_by_id.get(cid)
         if chk is None or chk.status != "PASS":
             missing_or_failed.append(f"{cid}:{chk.status if chk else 'MISSING'}")
+        elif cid == "CHK-VLT-01" and chk.outcome != "VERIFIED":
+            missing_or_failed.append(f"{cid}:{chk.outcome}")
 
     # If build check ran and failed/was disabled explicitly by config, always treat as mandatory failure
     bld_chk = checks_by_id.get("CHK-BLD-01")
@@ -1685,6 +1781,33 @@ class VerificationEngine:
                 recommendation="Inspect build logs to ensure System B wrote appshield_vault_targets.json.",
             )
 
+        if vault_ledger is not None:
+            violated_excl = sorted(
+                set(vault_ledger.excluded_modules)
+                & set(vault_ledger.transformed_modules)
+            )
+            if violated_excl:
+                return ObjectiveCheckResult(
+                    check_id="CHK-VLT-01",
+                    name="System B Vault & Target Policy Verification",
+                    category="data_protection",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=(
+                        "Module exclusion boundary violated: explicitly excluded module(s) "
+                        f"were transformed ({violated_excl})."
+                    ),
+                    details={
+                        "vault_applied": True,
+                        "excluded_module_violations": violated_excl,
+                        "vault_ledger": ledger_summary_dict,
+                        "analysis": analysis_dict,
+                    },
+                    recommendation="Ensure excluded module classes and packages are isolated from transform scope.",
+                )
+
         # Finding 2.1 remediation: NEVER return PASS/VERIFIED when target evidence is missing/empty!
         non_empty_targets = [t for t in merged_targets if t != ""]
         if not non_empty_targets:
@@ -2340,11 +2463,23 @@ class VerificationEngine:
         # 4. No inconclusive checks (summary_counts['inconclusive'] == 0)
         # 5. All mandatory security checks actually executed and PASSED
         #    (CHK-BLD-01, CHK-APK-01, CHK-SYM-01, CHK-ALN-01, plus CHK-SIG-01 when signing enabled)
+        dp_enabled = bool(
+            data_protection_config is not None and data_protection_config.enabled
+        )
+        vault_required = bool(dp_enabled or transform_expected or vault_applied)
         mandatory_ids = set(MANDATORY_ACCEPTANCE_CHECK_IDS)
         if sig_required:
             mandatory_ids.add("CHK-SIG-01")
+        if vault_required:
+            mandatory_ids.add("CHK-VLT-01")
+
         mandatory_all_pass = all(
-            any(c.check_id == req_id and c.status == "PASS" for c in checks)
+            any(
+                c.check_id == req_id
+                and c.status == "PASS"
+                and (req_id != "CHK-VLT-01" or c.outcome == "VERIFIED")
+                for c in checks
+            )
             for req_id in mandatory_ids
         )
 
@@ -2382,6 +2517,8 @@ class VerificationEngine:
             "signature_type": sig_type,
             "signing_required": sig_required,
             "verification_enabled": verification_enabled,
+            "data_protection_enabled": dp_enabled,
+            "vault_required": vault_required,
             "mapping_sha256": mapping_sha256,
         }
         if effective_build_id:
@@ -2447,6 +2584,10 @@ def format_report_terminal(report: VerificationReport) -> str:
                 f"{report.summary.get('info', 0)} Informational"
             ),
             f"Verification Status        : {report.verification_status}",
+            f"Build Succeeded            : {'YES' if report.build_succeeded else 'NO'}",
+            f"Symbol Renaming (R8)       : {'YES' if report.is_symbol_verified else 'NO'}",
+            f"Vault Protection (System B): {report.vault_verification_status}",
+            f"Protection Tier            : {report.protection_tier}",
             f"Protected Release Verified : {'YES' if report.is_verified_protected else 'NO'}",
             f"Android Installation Ready : {report.installation_readiness_status}",
             "=" * 68,
@@ -2470,6 +2611,10 @@ def format_report_markdown(report: VerificationReport) -> str:
         f"- **Signature**: `{report.artifact.get('signature_type')}`",
         f"- **Real Build**: `{'Yes' if report.artifact.get('is_real_build') else 'No (Simulated / Fixture)'}`",
         f"- **Verification Status**: `{report.verification_status}`",
+        f"- **Build Succeeded**: `{'Yes' if report.build_succeeded else 'No'}`",
+        f"- **Symbol Verified (R8)**: `{'Yes' if report.is_symbol_verified else 'No'}`",
+        f"- **Vault Protection**: `{report.vault_verification_status}` (`is_vault_protected={report.is_vault_protected}`)",
+        f"- **Protection Tier**: `{report.protection_tier}`",
         f"- **Verified Protected**: `{'Yes' if report.is_verified_protected else 'No'}`",
         f"- **Installation Ready**: `{report.installation_readiness_status}`",
         "",

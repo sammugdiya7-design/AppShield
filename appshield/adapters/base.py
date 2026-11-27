@@ -74,6 +74,9 @@ class ProtectionResult:
     verification_report: Any | None = None
     audit_report_path: Path | None = None
     is_verified_protected: bool = False
+    is_vault_protected: bool = False
+    vault_verification_status: str = "DISABLED"
+    protection_tier: str = "UNVERIFIED"
 
 
 class PlatformAdapter(ABC):

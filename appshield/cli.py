@@ -426,9 +426,24 @@ def cmd_protect(
             print(f"Audit Report: '{result.audit_report_path}'")
         return 0
 
-    print("Verification Status: PROTECTED")
+    if result.verification_report is not None:
+        print(f"Verification Status: {result.verification_report.verification_status}")
+    else:
+        print("Verification Status: PROTECTED")
     print(f"Protection SUCCEEDED: '{result.protected_artifact_path}'")
     if result.verification_report is not None:
+        print(
+            f"  - Build Succeeded            : {'YES' if result.verification_report.build_succeeded else 'NO'}"
+        )
+        print(
+            f"  - Symbol Obfuscation (R8)    : {'YES' if result.verification_report.is_symbol_verified else 'NO'}"
+        )
+        print(
+            f"  - Vault Protection (System B): {result.verification_report.vault_verification_status}"
+        )
+        print(
+            f"  - Protection Tier            : {result.verification_report.protection_tier}"
+        )
         print(
             f"  - Code-Protection Verified   : {'YES' if result.verification_report.is_verified_protected else 'NO'}"
         )
@@ -565,14 +580,27 @@ def cmd_verify(
     )
 
     if policy.status_label == "PROTECTED":
-        print("\nVerification Status: PROTECTED")
+        print(f"\nVerification Status: {report.verification_status}")
+        print(
+            f"  - Symbol Obfuscation (R8)    : {'YES' if report.is_symbol_verified else 'NO'}"
+        )
+        print(
+            f"  - Vault Protection (System B): {report.vault_verification_status}"
+        )
+        print(f"  - Protection Tier            : {report.protection_tier}")
         print("Verified Protected Release: YES")
     elif policy.status_label == "STATIC_PASSED":
         print(f"\nVerification Status: STATIC CHECKS PASSED — {policy.message}")
+        print(
+            f"  - Vault Protection (System B): {report.vault_verification_status}"
+        )
     elif policy.status_label == "UNVERIFIED":
         print(f"\nVerification Status: UNVERIFIED — {policy.message}")
     else:
         print(f"\nVerification Status: REJECTED — {policy.message}")
+        print(
+            f"  - Vault Protection (System B): {report.vault_verification_status}"
+        )
 
     print(f"Android Installation Ready: {report.installation_readiness_status}")
     return policy.command_exit_code
