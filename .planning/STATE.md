@@ -17,14 +17,14 @@ progress:
 See: `MEMORY.md` (root operational memory) and `.planning/PROJECT.md` (updated 2026-10-24)
 
 **Core value:** The developer's original source code and signing credentials remain completely untouched and local, while production application binaries undergo verifiable, reproducible multi-layer code protection with honest, auditable security reporting.  
-**Current focus:** System B String & Constant Vault — Part 1 & Part 2 Validated Offline + Live Android 37 ART (Real Java/Groovy, Kotlin DSL `:mobile`, and Multi-Module `:app`+`:core_lib`+`:shared_jvm` APKs + Tamper Rejection)
+**Current focus:** System B String & Constant Vault — Parts 1 & 2 + Closure Audit (`CONDITIONALLY VERIFIED`: Vault + Multi-Module + Strict Status Semantics + ART `AEADBadTagException` Tamper Proof Verified; Physical ARM64 & Offline Kotlin `.kt` Plugin Compilation Untested)
 
 ## Current Position
 
-Phase: 4 of 7 + System B Parts 1 & 2 (Real Android Integration & ART Runtime Validated)  
-Plan: System B Part 2 Complete (`data_protection.enabled: false` baseline untouched; pre-R8 AES-256-GCM Vault verified end-to-end on real Gradle/AGP/R8 builds and Android 37 ART)  
-Status: Part 2 completed (`421 passed`, `91%` coverage across `4,674` stmts; clean `ruff check`, `mypy`, `bandit`, and offline `uv build` wheel/sdist): validated baseline vs Vault-protected offline builds across `sample_android_gradle_project` (`A1`/`A2`), `unrelated_android_gradle_project` (`B1`/`B2`), and multi-module `:app`+`:core_lib`+`:shared_jvm`+`vendor_stub.jar` (`C1`–`C4`); fixed real-build `ANEWARRAY` `Class.getMethod` reflection preservation (`AppShieldBytecodeEngine.java`), structural DEX identifier false-positives (`DexVaultEvidence.non_structural_raw_bytes` in `dex.py`), and structural symbol/token redaction checks (`verify.py`); verified all 18 runtime assertions and live DEX tamper rejection (`ExceptionInInitializerError`) on `emulator-5554` (`Pixel_7` API 37 `x86_64`), plus 9 negative/tamper verification scenarios. Physical ARM64 device runtime, numeric constants, encrypted `assets/`, and Keystore TEE binding remain future work.  
-Last activity: 2026-11-26 — Completed System B Part 2 real Android Gradle/R8 integration, live Android 37 ART runtime + tamper validation, Part 2 regression tests (`421 passed`, `91%` coverage), and documentation updates.
+Phase: 4 of 7 + System B Closure Audit Complete  
+Plan: System B Closure Audit Complete (`CONDITIONALLY VERIFIED`: `fb84d6a` + closure redaction/doc/test updates; `425 passed`, `91%` coverage)  
+Status: Closure Audit remediated all four audit targets (`425 passed`, `91%` coverage across `4,819` stmts; clean `ruff check`, `mypy`, `bandit`, and offline `uv build` wheel/sdist): (1) separated `build_succeeded`, `is_symbol_verified`, `is_vault_protected`, `vault_verification_status`, and `protection_tier` cleanly and made `CHK-VLT-01` (`PASS`/`VERIFIED`) mandatory when `data_protection.enabled: true`; (2) established exact live Android 37 ART Conscrypt `AEADBadTagException` causal chain for `dex[4696]` offset shift and `dex[5120]` direct ciphertext tamper vs pre-GCM structural bounds rejection at `dex[4703]`; (3) fixed `exclude_modules` enforcement overriding package-prefix overlap (`CoreSecrets` untransformed in C4, `transformed_modules=[:app, :shared_jvm]`, `skipped_modules=[:core_lib]`, blocked by `CHK-VLT-01` `PARTIAL_COVERAGE`) and re-ran live C1/C2/C3/C4 offline builds; (4) clarified Kotlin DSL (Java source) live build coverage vs uncached `kotlin-gradle-plugin` (`.kt` Gradle compile untested offline). Physical ARM64 device validation, offline `.kt` compilation, numeric constants, encrypted `assets/`, and Keystore TEE binding remain untested/deferred.  
+Last activity: 2026-11-27 — Completed System B Closure Audit across `verify.py`, `adapters/base.py`, `adapters/android.py`, `cli.py`, `data_protection.py`, `vault_engine.py`, `AppShieldBytecodeEngine.java`, live multi-module builds (`C1`–`C4`), live Android 37 ART tamper reproduction, `425 passed` (`91%` cov), and documentation sync.
 
 Progress: [████████░░] 75%
 
@@ -84,8 +84,10 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-11-26  
-- [System B Part 1 & Part 2 (Real Android Integration + Live ART Runtime Validation)]: Validated System B end-to-end against real offline Gradle 8.2 / AGP 8.2.2 / R8 8.2.47 builds (Java/Groovy, Kotlin DSL `:mobile`, and 3-module `:app`+`:core_lib`+`:shared_jvm`+external-JAR), fixed real-build `ANEWARRAY` reflection preservation, `DexVaultEvidence.non_structural_raw_bytes`, and structural redaction checks, confirmed 18 runtime assertions and live DEX tamper rejection on `Pixel_7` Android API 37 ART, verified 9 negative/tamper scenarios, and passed full quality gates (`421 passed`, `91%` coverage, clean ruff/mypy/bandit/offline build).
+Last session: 2026-11-27  
+- [System B Closure Audit]: Fixed `is_verified_protected`/`is_vault_protected`/`protection_tier` separation and mandatory `CHK-VLT-01` gate, proved Conscrypt `AEADBadTagException` causal chain on live Android 37 ART for `dex[4696]` & `dex[5120]` vs pre-GCM bounds guard at `dex[4703]`, fixed `exclude_modules` package-prefix isolation and ledger module telemetry (`C1`–`C4` live rebuilds), clarified Kotlin DSL vs uncached `kotlin-gradle-plugin` (`.kt` untested offline), verified `425 passed` (`91%` coverage) with clean `ruff check`/`mypy`/`bandit`/offline build -> Verdict: `CONDITIONALLY VERIFIED`.
+- [System C0 Architecture & Feasibility Audit — 2026-11-29]: Completed offline environment audit (zero Android NDK, CMake, Ninja, Clang, or LLVM tools installed; `Pixel_7` `x86_64` API 37 AVD only; no ARM64 device/sysimg), native threat model, C1–C6 architecture design, and test-laboratory specification while preserving Systems A & B unchanged (`C1–C6` not implemented) -> Verdict: `CONDITIONALLY READY FOR C1`.
+- [System C1 Offline Native Discovery, Toolchain Diagnostics & ELF Foundations — 2026-12-01]: Implemented `NativeProtectionConfig` (`enabled: false` default, `compile` rejected in C1), `native_toolchain.py` + `doctor.py` (`FOUND`/`MISSING`/`INVALID`/`NOT_REQUIRED`/`UNSUPPORTED`; NDK r30 `30.0.16248370` candidate), `native_discovery.py`, defensive `elf.py` (ELF32/ELF64 + 16 KB `PT_LOAD`/`PT_GNU_RELRO` readiness), and synthetic C1 test lab. Real native builds (`C2–C6`) remain unavailable offline.
 
-Stopped at: Completed System B Part 2 real-build validation, live ART runtime + tamper tests, Part 2 regression suite, and documentation sync.
+Stopped at: Completed System C1 offline foundations; C2–C6 pending NDK/CMake provisioning and AGP compatibility verification.
 Resume file: None

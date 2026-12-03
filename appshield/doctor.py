@@ -667,6 +667,46 @@ def get_offline_dependency_cache_reports(
     ]
 
 
+def get_native_toolchain_reports(
+    sdk_dir: Path | None = None,
+    *,
+    native_compilation_requested: bool = False,
+) -> list[ToolReport]:
+    """
+    Return informational ToolReport entries for Android NDK, CMake, Ninja, Clang,
+    and LLVM inspection binaries without requiring native tools for Java/R8 runs.
+    """
+    from appshield.native_toolchain import discover_native_toolchain
+
+    nt_report = discover_native_toolchain(
+        sdk_dir=sdk_dir,
+        native_compilation_requested=native_compilation_requested,
+    )
+    reports: list[ToolReport] = []
+    for entry in nt_report.tools:
+        if entry.tool_id == "android_sdk":
+            continue
+        is_ok = entry.status in ("FOUND", "NOT_REQUIRED")
+        target = (
+            f"{nt_report.ndk_candidate_label} ({nt_report.ndk_candidate_revision}) [candidate]"
+            if entry.tool_id == "ndk"
+            else entry.name
+        )
+        reports.append(
+            ToolReport(
+                name=f"Native: {entry.name} [{entry.status}]",
+                is_available=is_ok,
+                version=entry.version or (entry.path if is_ok else None),
+                target_version=target,
+                required=entry.required,
+                remediation_hint=entry.detail if not is_ok else "",
+                path=entry.path,
+                validated_live=False,
+            )
+        )
+    return reports
+
+
 def is_android_gradle_project(project_dir: Path) -> tuple[bool, list[str]]:
     """
     Inspect a directory to determine if it is a supported Android Gradle project.

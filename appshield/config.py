@@ -89,6 +89,13 @@ CHECK_KEY_TO_ID: dict[str, str] = {
 
 SUPPORTED_SELECTION_MODES: tuple[str, ...] = ("explicit", "all_app_classes")
 SUPPORTED_CONCAT_MODES: tuple[str, ...] = ("desugar", "exclude", "fail")
+SUPPORTED_NATIVE_MODES: tuple[str, ...] = ("discover", "inspect", "compile")
+SUPPORTED_ANDROID_ABIS: tuple[str, ...] = (
+    "arm64-v8a",
+    "armeabi-v7a",
+    "x86_64",
+    "x86",
+)
 DEFAULT_MAX_STRING_LENGTH_BYTES: int = 16_384
 MAX_DEX_MUTF8_STRING_BYTES: int = 65_535
 DATA_PROTECTION_TARGET_IDENTIFIER_REGEX = re.compile(
@@ -296,6 +303,7 @@ def _validate_string_list_field(
     *,
     pattern: re.Pattern[str] | None = None,
     pattern_hint: str | None = None,
+    reject_duplicates: bool = False,
 ) -> list[str]:
     """Validate an optional list of non-empty strings, deduplicated preserving order."""
     if raw_value is None:
@@ -317,7 +325,12 @@ def _validate_string_list_field(
             raise ConfigValidationError(
                 f"Invalid entry '{trimmed}' in '{field_path}'{hint}."
             )
-        if trimmed not in validated:
+        if trimmed in validated:
+            if reject_duplicates:
+                raise ConfigValidationError(
+                    f"Duplicate entry '{trimmed}' in '{field_path}'."
+                )
+        else:
             validated.append(trimmed)
     return validated
 
@@ -487,6 +500,145 @@ def validate_data_protection_config(raw_dp: Any) -> DataProtectionConfig:
     )
 
 
+ALLOWED_NATIVE_PROTECTION_KEYS: frozenset[str] = frozenset(
+    {
+        "enabled",
+        "mode",
+        "include_modules",
+        "exclude_modules",
+        "abis",
+        "include_prebuilt_libs",
+        "fail_on_partial_coverage",
+        "emit_diagnostics",
+    }
+)
+
+
+@dataclass
+class NativeProtectionConfig:
+    """
+    System C native discovery and future native protection policy configuration.
+
+    Disabled by default (`enabled: false`). In System C1, only `discover` and
+    `inspect` modes are implemented offline; requesting `compile` fails explicitly
+    as unsupported/not implemented until System C2.
+    """
+
+    enabled: bool = False
+    mode: str = "discover"
+    include_modules: list[str] = field(default_factory=list)
+    exclude_modules: list[str] = field(default_factory=list)
+    abis: list[str] = field(default_factory=list)
+    include_prebuilt_libs: bool = True
+    fail_on_partial_coverage: bool = False
+    emit_diagnostics: bool = True
+
+
+def validate_native_protection_invariants(
+    np_cfg: NativeProtectionConfig,
+) -> list[str]:
+    """Return invariant violation messages for a constructed `NativeProtectionConfig`."""
+    errors: list[str] = []
+    if np_cfg.mode not in SUPPORTED_NATIVE_MODES:
+        errors.append(f"Unsupported native_protection.mode '{np_cfg.mode}'.")
+    invalid_abis = [a for a in np_cfg.abis if a not in SUPPORTED_ANDROID_ABIS]
+    if invalid_abis:
+        errors.append(
+            f"Unsupported ABI(s) in native_protection.abis: {', '.join(invalid_abis)}."
+        )
+    if len(set(np_cfg.include_modules)) != len(np_cfg.include_modules):
+        errors.append("Duplicate entries in native_protection.include_modules.")
+    if len(set(np_cfg.exclude_modules)) != len(np_cfg.exclude_modules):
+        errors.append("Duplicate entries in native_protection.exclude_modules.")
+    overlap = sorted(set(np_cfg.include_modules) & set(np_cfg.exclude_modules))
+    if overlap:
+        errors.append(
+            "Contradictory module selection in native_protection: "
+            f"{', '.join(overlap)} present in both include_modules and exclude_modules."
+        )
+    return errors
+
+
+def validate_native_protection_config(raw_np: Any) -> NativeProtectionConfig:
+    """Validate and parse the optional `native_protection` configuration section."""
+    if raw_np is None:
+        return NativeProtectionConfig()
+    if not isinstance(raw_np, dict):
+        raise ConfigValidationError("'native_protection' section must be a dictionary.")
+
+    unknown_keys = sorted(set(raw_np.keys()) - ALLOWED_NATIVE_PROTECTION_KEYS)
+    if unknown_keys:
+        raise ConfigValidationError(
+            f"Unknown key(s) in 'native_protection': {', '.join(unknown_keys)}. "
+            f"Supported keys: {', '.join(sorted(ALLOWED_NATIVE_PROTECTION_KEYS))}."
+        )
+
+    bool_values: dict[str, bool] = {}
+    for key, default in (
+        ("enabled", False),
+        ("include_prebuilt_libs", True),
+        ("fail_on_partial_coverage", False),
+        ("emit_diagnostics", True),
+    ):
+        raw_bool = raw_np.get(key, default)
+        if not isinstance(raw_bool, bool):
+            raise ConfigValidationError(f"'native_protection.{key}' must be a boolean.")
+        bool_values[key] = raw_bool
+
+    raw_mode = raw_np.get("mode", "discover")
+    if not isinstance(raw_mode, str) or raw_mode not in SUPPORTED_NATIVE_MODES:
+        supported = ", ".join(SUPPORTED_NATIVE_MODES)
+        raise ConfigValidationError(
+            f"Invalid 'native_protection.mode': '{raw_mode}'. "
+            f"Supported modes: {supported}."
+        )
+
+    include_modules = _validate_string_list_field(
+        raw_np.get("include_modules"),
+        "native_protection.include_modules",
+        pattern=MODULE_PATH_REGEX,
+        pattern_hint="use Gradle module paths such as ':app' or ':native_core'",
+        reject_duplicates=True,
+    )
+    exclude_modules = _validate_string_list_field(
+        raw_np.get("exclude_modules"),
+        "native_protection.exclude_modules",
+        pattern=MODULE_PATH_REGEX,
+        pattern_hint="use Gradle module paths such as ':feature'",
+        reject_duplicates=True,
+    )
+    overlap = sorted(set(include_modules) & set(exclude_modules))
+    if overlap:
+        raise ConfigValidationError(
+            "Configuration conflict in 'native_protection': module(s) "
+            f"{', '.join(overlap)} appear in both 'include_modules' and 'exclude_modules'."
+        )
+
+    abis = _validate_string_list_field(
+        raw_np.get("abis"),
+        "native_protection.abis",
+        reject_duplicates=True,
+    )
+    invalid_abis = [abi for abi in abis if abi not in SUPPORTED_ANDROID_ABIS]
+    if invalid_abis:
+        supported_abis = ", ".join(SUPPORTED_ANDROID_ABIS)
+        raise ConfigValidationError(
+            f"Invalid ABI(s) in 'native_protection.abis': {', '.join(invalid_abis)}. "
+            f"Supported Android ABIs: {supported_abis}."
+        )
+
+    return NativeProtectionConfig(
+        enabled=bool_values["enabled"],
+        mode=raw_mode,
+        include_modules=include_modules,
+        exclude_modules=exclude_modules,
+        abis=abis,
+        include_prebuilt_libs=bool_values["include_prebuilt_libs"],
+        fail_on_partial_coverage=bool_values["fail_on_partial_coverage"],
+        emit_diagnostics=bool_values["emit_diagnostics"],
+    )
+
+
 def validate_verification_checks(raw_checks: Any) -> list[str]:
     """Validate configured verification check identifiers against the canonical registry."""
     if not isinstance(raw_checks, list) or not all(
@@ -590,6 +742,9 @@ class AppShieldConfig:
     android: AndroidConfig = field(default_factory=AndroidConfig)
     verification: VerificationConfig = field(default_factory=VerificationConfig)
     data_protection: DataProtectionConfig = field(default_factory=DataProtectionConfig)
+    native_protection: NativeProtectionConfig = field(
+        default_factory=NativeProtectionConfig
+    )
     config_source: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -651,6 +806,16 @@ class AppShieldConfig:
                 "vault_package": self.data_protection.vault_package,
                 "emit_diagnostics": self.data_protection.emit_diagnostics,
                 "redact_diagnostics": self.data_protection.redact_diagnostics,
+            },
+            "native_protection": {
+                "enabled": self.native_protection.enabled,
+                "mode": self.native_protection.mode,
+                "include_modules": self.native_protection.include_modules,
+                "exclude_modules": self.native_protection.exclude_modules,
+                "abis": self.native_protection.abis,
+                "include_prebuilt_libs": self.native_protection.include_prebuilt_libs,
+                "fail_on_partial_coverage": self.native_protection.fail_on_partial_coverage,
+                "emit_diagnostics": self.native_protection.emit_diagnostics,
             },
         }
 
@@ -938,6 +1103,11 @@ def validate_and_parse_config(
         raw_data.get("data_protection")
     )
 
+    # 7. System C Native Protection configuration (optional, disabled by default)
+    native_protection_config = validate_native_protection_config(
+        raw_data.get("native_protection")
+    )
+
     return AppShieldConfig(
         version=version,
         project_name=project_name,
@@ -947,6 +1117,7 @@ def validate_and_parse_config(
         android=android_config,
         verification=verification_config,
         data_protection=data_protection_config,
+        native_protection=native_protection_config,
         config_source=source_path,
     )
 

@@ -29,7 +29,11 @@ from unittest.mock import patch
 import pytest
 
 from appshield.adapters.android import AndroidPipelineAdapter
-from appshield.config import DataProtectionConfig, validate_and_parse_config
+from appshield.config import (
+    DataProtectionConfig,
+    VerificationConfig,
+    validate_and_parse_config,
+)
 from appshield.data_protection import (
     DataProtectionError,
     discover_android_modules,
@@ -1622,3 +1626,774 @@ def test_part2_dex_non_structural_bytes_and_redaction_precision(
     assert res_diag_leak.status == "FAIL"
     assert res_diag_leak.outcome == "FAILED"
     assert "REAL_SECRET_LEAK_TOKEN" not in json.dumps(res_diag_leak.details)
+
+    # 3. Short app string ('refl') appearing inside static prose ('reflective'/'preflight')
+    #    must NOT false-flag redaction, whereas standalone token in dynamic prose MUST fail.
+    ledger_static_ok = VaultTransformLedger(
+        vault_applied=True,
+        vault_class=orig_vault,
+        vault_descriptor=f"L{orig_vault.replace('.', '/')};",
+        entries_count=1,
+        transformed_calls_count=1,
+        classes_visited_count=1,
+        classes_transformed_count=1,
+        platform_skipped_count=0,
+        third_party_skipped_count=0,
+        generated_skipped_count=0,
+        unclassified_skipped_count=0,
+        unsupported_count=0,
+        counts_by_category={"eligible": 1},
+        targets_plaintext=("refl",),
+        diagnostics=(
+            {
+                "rule_id": "ASM-0001",
+                "class_name": "com.acme.part2.AppRuntimeSuite",
+                "symbol_name": "ping",
+                "reason_code": "REFLECTION_TARGET",
+                "reason": "Preserved plaintext target consumed by java.lang.Class.getMethod.",
+                "remediation": "Keep reflective identifier unencrypted.",
+            },
+        ),
+    )
+    res_static_ok = engine.check_vlt_01(
+        apk_struct_only,
+        cfg,
+        vault_ledger=ledger_static_ok,
+        mapping_summary=mapping_summary,
+        transform_expected=True,
+    )
+    assert res_static_ok.status == "PASS"
+    assert res_static_ok.outcome == "VERIFIED"
+
+
+def test_closure_protection_verification_semantics_all_states(tmp_path: Path) -> None:
+    """
+    Closure Audit #1:
+    Verify strict separation between build success, symbol verification, Vault verification,
+    and overall protection status across baseline/disabled, missing-evidence, partial-coverage,
+    failed/incomplete verification, and genuinely verified Vault builds.
+    """
+    from appshield.verify import evaluate_verification_policy, format_report_terminal
+
+    orig_vault = "com.appshield.vcls.VaultCls"
+    obf_vault = "a.b.v"
+    orig_app = "com.acme.cls.MainActivity"
+    obf_app = "a.b.c"
+    mapping_txt = tmp_path / "mapping.txt"
+    mapping_txt.write_text(
+        f"# compiler: R8\n"
+        f"{orig_vault} -> {obf_vault}:\n"
+        f"    java.lang.String d(int) -> d\n"
+        f"{orig_app} -> {obf_app}:\n",
+        encoding="utf-8",
+    )
+    dex_vault = _create_dex_with_vault_and_opcodes(
+        class_descriptors=[
+            f"L{obf_vault.replace('.', '/')};",
+            f"L{obf_app.replace('.', '/')};",
+        ],
+        string_literals=["AES/GCM/NoPadding", "d", "unrelated_public_str"],
+        invoke_method_owner_and_name=(f"L{obf_vault.replace('.', '/')};", "d"),
+    )
+    vault_apk = _package_apk({"classes.dex": dex_vault}, tmp_path / "vault.apk")
+    base_apk = _package_apk(
+        {
+            "classes.dex": create_synthetic_dex(
+                [f"L{obf_app.replace('.', '/')};"], ["SECRET_PLAIN"]
+            )
+        },
+        tmp_path / "base.apk",
+    )
+    base_mapping_txt = tmp_path / "base_mapping.txt"
+    base_mapping_txt.write_text(
+        f"# compiler: R8\n{orig_app} -> {obf_app}:\n",
+        encoding="utf-8",
+    )
+    build_base = GradleBuildResult(
+        success=True,
+        exit_code=0,
+        stdout="",
+        stderr="",
+        command=["gradlew", "assembleRelease"],
+        duration_seconds=1.5,
+        apk_path=base_apk,
+        mapping_file=base_mapping_txt,
+        is_simulated=False,
+    )
+    build_ok = GradleBuildResult(
+        success=True,
+        exit_code=0,
+        stdout="",
+        stderr="",
+        command=["gradlew", "assembleRelease"],
+        duration_seconds=1.5,
+        apk_path=vault_apk,
+        mapping_file=mapping_txt,
+        is_simulated=False,
+    )
+    engine = VerificationEngine(project_name="ClosureSemantics")
+
+    with (
+        patch("appshield.verify.find_zipalign", return_value=Path("/bin/zipalign")),
+        patch("appshield.verify.verify_zipalign", return_value=True),
+    ):
+        # 1. Baseline / data_protection.enabled=False -> R8 verified ONLY, NOT Vault protected!
+        rep_disabled = engine.run_all_checks(
+            apk_path=base_apk,
+            mapping_file=base_mapping_txt,
+            build_result=build_base,
+            is_real_build=True,
+            data_protection_config=DataProtectionConfig(enabled=False),
+        )
+        assert rep_disabled.build_succeeded is True
+        assert rep_disabled.is_symbol_verified is True
+        assert rep_disabled.is_verified_protected is True
+        assert rep_disabled.is_vault_protected is False
+        assert rep_disabled.vault_verification_status == "DISABLED"
+        assert rep_disabled.protection_tier == "R8_SYMBOL_ONLY"
+        assert "Vault Disabled" in rep_disabled.verification_status
+        d_dis = rep_disabled.to_dict()
+        assert d_dis["is_vault_protected"] is False
+        assert d_dis["vault_verification_status"] == "DISABLED"
+        assert d_dis["protection_tier"] == "R8_SYMBOL_ONLY"
+        assert "Vault Protection (System B): DISABLED" in format_report_terminal(
+            rep_disabled
+        )
+
+        # 2. Missing Vault evidence with data_protection.enabled=True -> NEVER verified protected!
+        rep_missing = engine.run_all_checks(
+            apk_path=base_apk,
+            mapping_file=base_mapping_txt,
+            build_result=build_base,
+            is_real_build=True,
+            verification_config=VerificationConfig(
+                enabled=True, fail_on_check_failure=False
+            ),
+            data_protection_config=DataProtectionConfig(
+                enabled=True, selection_mode="all_app_classes"
+            ),
+            vault_applied=False,
+            vault_ledger=None,
+            transform_expected=False,
+        )
+        assert rep_missing.is_vault_protected is False
+        assert rep_missing.is_verified_protected is False
+        assert rep_missing.protection_tier == "UNVERIFIED"
+        assert rep_missing.vault_verification_status == "MISSING_EVIDENCE"
+        pol_missing = evaluate_verification_policy(
+            rep_missing,
+            VerificationConfig(enabled=True, fail_on_check_failure=False),
+            require_build_check=True,
+        )
+        assert pol_missing.status_label == "REJECTED"
+        assert pol_missing.command_exit_code == 1
+
+    # 3. Partial coverage -> NEVER verified protected (even with fail_on_check_failure=False)
+    proj_partial = tmp_path / "proj_partial"
+    proj_partial.mkdir(parents=True)
+    (proj_partial / "settings.gradle").write_text(
+        "include ':app', ':core'\n", encoding="utf-8"
+    )
+    (proj_partial / "build.gradle").write_text(
+        "plugins { id 'com.android.application' version '8.2.2' apply false }\n",
+        encoding="utf-8",
+    )
+    (proj_partial / "app" / "src" / "main" / "java" / "com" / "acme" / "cls").mkdir(
+        parents=True
+    )
+    (proj_partial / "app" / "build.gradle").write_text(
+        "plugins { id 'com.android.application' }\ndependencies { implementation project(':core') }\n",
+        encoding="utf-8",
+    )
+    (
+        proj_partial
+        / "app"
+        / "src"
+        / "main"
+        / "java"
+        / "com"
+        / "acme"
+        / "cls"
+        / "Main.java"
+    ).write_text(
+        'package com.acme.cls; class Main { String s() { return "APP_SECRET_99"; } }\n',
+        encoding="utf-8",
+    )
+    (proj_partial / "core" / "src" / "main" / "java" / "com" / "acme" / "core").mkdir(
+        parents=True
+    )
+    (proj_partial / "core" / "build.gradle").write_text(
+        "plugins { id 'com.android.library' }\n", encoding="utf-8"
+    )
+    (
+        proj_partial
+        / "core"
+        / "src"
+        / "main"
+        / "java"
+        / "com"
+        / "acme"
+        / "core"
+        / "Core.java"
+    ).write_text(
+        'package com.acme.core; class Core { String c() { return "CORE_SECRET_99"; } }\n',
+        encoding="utf-8",
+    )
+    from appshield.data_protection import analyze_project_string_targets
+
+    dp_partial = DataProtectionConfig(
+        enabled=True,
+        selection_mode="all_app_classes",
+        exclude_modules=[":core"],
+        fail_on_partial_coverage=False,
+    )
+    analysis_partial = analyze_project_string_targets(proj_partial, dp_partial)
+    ledger_partial = VaultTransformLedger(
+        vault_applied=True,
+        vault_class=orig_vault,
+        vault_descriptor=f"L{orig_vault.replace('.', '/')};",
+        entries_count=1,
+        transformed_calls_count=1,
+        classes_visited_count=1,
+        classes_transformed_count=1,
+        platform_skipped_count=0,
+        third_party_skipped_count=0,
+        generated_skipped_count=0,
+        unclassified_skipped_count=0,
+        unsupported_count=0,
+        counts_by_category={"eligible": 1},
+        targets_plaintext=("APP_SECRET_99",),
+        excluded_modules=(":core",),
+        uncovered_modules=(":core",),
+        transformed_modules=(":app",),
+    )
+    with (
+        patch("appshield.verify.find_zipalign", return_value=Path("/bin/zipalign")),
+        patch("appshield.verify.verify_zipalign", return_value=True),
+    ):
+        rep_partial = engine.run_all_checks(
+            apk_path=vault_apk,
+            mapping_file=mapping_txt,
+            build_result=build_ok,
+            is_real_build=True,
+            verification_config=VerificationConfig(
+                enabled=True, fail_on_check_failure=False
+            ),
+            data_protection_config=dp_partial,
+            protection_analysis=analysis_partial,
+            vault_applied=True,
+            vault_ledger=ledger_partial,
+            transform_expected=True,
+        )
+        assert rep_partial.is_vault_protected is False
+        assert rep_partial.is_verified_protected is False
+        assert rep_partial.vault_verification_status == "PARTIAL_COVERAGE"
+        pol_partial = evaluate_verification_policy(
+            rep_partial,
+            VerificationConfig(enabled=True, fail_on_check_failure=False),
+            require_build_check=True,
+        )
+        assert pol_partial.status_label == "REJECTED"
+        assert pol_partial.command_exit_code == 1
+
+        # 4. Incomplete / disabled verification -> NEVER verified protected
+        rep_ver_off = engine.run_all_checks(
+            apk_path=vault_apk,
+            mapping_file=mapping_txt,
+            build_result=build_ok,
+            is_real_build=True,
+            verification_config=VerificationConfig(enabled=False),
+            data_protection_config=DataProtectionConfig(
+                enabled=True, selection_mode="all_app_classes"
+            ),
+            vault_applied=True,
+            vault_ledger=ledger_partial,
+            transform_expected=True,
+        )
+        assert rep_ver_off.is_verified_protected is False
+        assert rep_ver_off.is_vault_protected is False
+        assert rep_ver_off.protection_tier == "UNVERIFIED"
+
+        # 5. Genuinely verified protected build (Vault + R8 + complete coverage + 0 leaks)
+        dp_full = DataProtectionConfig(enabled=True, selection_mode="all_app_classes")
+        ledger_full = VaultTransformLedger(
+            vault_applied=True,
+            vault_class=orig_vault,
+            vault_descriptor=f"L{orig_vault.replace('.', '/')};",
+            entries_count=1,
+            transformed_calls_count=1,
+            classes_visited_count=1,
+            classes_transformed_count=1,
+            platform_skipped_count=0,
+            third_party_skipped_count=0,
+            generated_skipped_count=0,
+            unclassified_skipped_count=0,
+            unsupported_count=0,
+            counts_by_category={"eligible": 1},
+            targets_plaintext=("ENCRYPTED_ONLY_TOKEN",),
+        )
+        rep_full = engine.run_all_checks(
+            apk_path=vault_apk,
+            mapping_file=mapping_txt,
+            build_result=build_ok,
+            is_real_build=True,
+            data_protection_config=dp_full,
+            vault_applied=True,
+            vault_ledger=ledger_full,
+            transform_expected=True,
+        )
+        assert rep_full.build_succeeded is True
+        assert rep_full.is_symbol_verified is True
+        assert rep_full.is_vault_protected is True
+        assert rep_full.vault_verification_status == "VERIFIED"
+        assert rep_full.protection_tier == "R8_AND_VAULT_PROTECTED"
+        assert rep_full.is_verified_protected is True
+        pol_full = evaluate_verification_policy(rep_full, require_build_check=True)
+        assert pol_full.status_label == "PROTECTED"
+        assert pol_full.command_exit_code == 0
+
+
+def test_closure_tamper_offset_shift_and_direct_aead_exception_chain(
+    tmp_path: Path,
+) -> None:
+    """
+    Closure Audit #2:
+    Verify exact causal chains for:
+      1) Entry 1 offset shift (+1 byte, mirroring dex[4696] ^= 1 in C2): passes structural
+         bounds check and triggers AEADBadTagException inside AES/GCM/NoPadding during <clinit>
+         -> IllegalStateException(null, AEADBadTagException) -> ExceptionInInitializerError.
+      2) Direct ciphertext/GCM tag bit-flip -> AEADBadTagException.
+      3) Header length overflow -> structural IllegalStateException(null) with getCause() == null.
+    """
+    asm_jars = find_offline_asm_jars()
+    core_jar = build_vault_core_jar(tmp_path / "core.jar", work_dir=tmp_path / "cw")
+
+    app_src = tmp_path / "app_src"
+    pkg_dir = app_src / "com" / "acme" / "tamper"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "ClinitSuite.java").write_text(
+        """package com.acme.tamper;
+public class ClinitSuite {
+    public static final String ZERO_STR = "CLINIT_ZERO_TOKEN_AA";
+    public static String ONE_STR;
+    public static final String TWO_STR = "CLINIT_TWO_PADDING_ENTRY";
+    static {
+        ONE_STR = "CLINIT_ONE_TOKEN_BBBBBBBB";
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    app_classes = tmp_path / "app_classes"
+    _compile_java_dir(app_src, app_classes, release="17")
+
+    vault_cls = "com.appshield.vtamper.VaultTamper"
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        json.dumps(
+            {
+                "selection_mode": "all_app_classes",
+                "app_packages": ["com.acme.tamper"],
+                "vault_class_name": vault_cls,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_jar = tmp_path / "out.jar"
+    run_bytecode_transform_cli(
+        core_jar=core_jar,
+        asm_jars=asm_jars,
+        policy_file=policy_path,
+        out_jar=out_jar,
+        ledger_file=tmp_path / "ledger.json",
+        input_dirs=[app_classes],
+    )
+
+    driver_src = tmp_path / "driver_src"
+    driver_src.mkdir()
+    (driver_src / "TamperChainDriver.java").write_text(
+        f"""import org.objectweb.asm.*;
+import java.lang.reflect.InvocationTargetException;
+import java.nio.ByteBuffer;
+import javax.crypto.AEADBadTagException;
+
+public class TamperChainDriver {{
+    static byte[] mutateWord(byte[] origVault, final int wordIndex, final long xorMask) {{
+        ClassReader cr = new ClassReader(origVault);
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES);
+        cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {{
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] ex) {{
+                MethodVisitor mv = super.visitMethod(access, name, desc, sig, ex);
+                if (!"c0".equals(name)) return mv;
+                return new MethodVisitor(Opcodes.ASM9, mv) {{
+                    @Override
+                    public void visitInsn(int opcode) {{
+                        if (opcode == Opcodes.ARETURN) {{
+                            super.visitInsn(Opcodes.DUP);
+                            super.visitLdcInsn(Integer.valueOf(wordIndex));
+                            super.visitInsn(Opcodes.DUP2);
+                            super.visitInsn(Opcodes.LALOAD);
+                            super.visitLdcInsn(Long.valueOf(xorMask));
+                            super.visitInsn(Opcodes.LXOR);
+                            super.visitInsn(Opcodes.LASTORE);
+                        }}
+                        super.visitInsn(opcode);
+                    }}
+                }};
+            }}
+        }}, ClassReader.EXPAND_FRAMES);
+        return cw.toByteArray();
+    }}
+
+    static ClassLoader childLoader(final byte[] mutatedVault, final byte[] suiteBytes) {{
+        return new ClassLoader(TamperChainDriver.class.getClassLoader()) {{
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {{
+                if ("{vault_cls}".equals(name)) {{
+                    Class<?> existing = findLoadedClass(name);
+                    if (existing != null) return existing;
+                    Class<?> c = defineClass(name, mutatedVault, 0, mutatedVault.length);
+                    if (resolve) resolveClass(c);
+                    return c;
+                }}
+                if ("com.acme.tamper.ClinitSuite".equals(name)) {{
+                    Class<?> existing = findLoadedClass(name);
+                    if (existing != null) return existing;
+                    Class<?> c = defineClass(name, suiteBytes, 0, suiteBytes.length);
+                    if (resolve) resolveClass(c);
+                    return c;
+                }}
+                return super.loadClass(name, resolve);
+            }}
+        }};
+    }}
+
+    public static void main(String[] args) throws Exception {{
+        byte[] origVault = TamperChainDriver.class.getResourceAsStream(
+            "/{vault_cls.replace(".", "/")}.class"
+        ).readAllBytes();
+        byte[] suiteBytes = TamperChainDriver.class.getResourceAsStream(
+            "/com/acme/tamper/ClinitSuite.class"
+        ).readAllBytes();
+
+        // 1. Offset shift in word 1 (TB[15], e1_off -> e1_off+1) inside ClinitSuite.<clinit>
+        byte[] offsetShiftedVault = mutateWord(origVault, 1, 1L);
+        try {{
+            Class.forName("com.acme.tamper.ClinitSuite", true, childLoader(offsetShiftedVault, suiteBytes));
+            throw new AssertionError("Expected ExceptionInInitializerError on offset shift!");
+        }} catch (ExceptionInInitializerError eii) {{
+            Throwable c1 = eii.getCause();
+            if (!(c1 instanceof IllegalStateException) || c1.getMessage() != null) {{
+                throw new AssertionError("Expected IllegalStateException(null), got: " + c1);
+            }}
+            if (!(c1.getCause() instanceof AEADBadTagException)) {{
+                throw new AssertionError("Expected root cause AEADBadTagException, got: " + c1.getCause());
+            }}
+        }}
+
+        // 2. Direct Entry 0 ciphertext/GCM tag bit-flip (word 6 lies inside entry 0 CT/tag)
+        byte[] ctFlippedVault = mutateWord(origVault, 6, 1L);
+        Class<?> ctVaultCls = childLoader(ctFlippedVault, suiteBytes).loadClass("{vault_cls}");
+        try {{
+            ctVaultCls.getMethod("d", int.class).invoke(null, 0);
+            throw new AssertionError("Expected AEADBadTagException on CT flip!");
+        }} catch (InvocationTargetException ite) {{
+            Throwable root = ite.getCause();
+            if (!(root instanceof IllegalStateException) || !(root.getCause() instanceof AEADBadTagException)) {{
+                throw new AssertionError("Expected AEADBadTagException on CT flip, got: " + root);
+            }}
+        }}
+
+        // 3. Structural directory length corruption (upper 32 bits of word 1 = entry0Len) -> pre-GCM guard
+        byte[] hdrCorruptedVault = mutateWord(origVault, 1, 0x7FFF0000_00000000L);
+        Class<?> hdrVaultCls = childLoader(hdrCorruptedVault, suiteBytes).loadClass("{vault_cls}");
+        try {{
+            hdrVaultCls.getMethod("d", int.class).invoke(null, 0);
+            throw new AssertionError("Expected structural IllegalStateException!");
+        }} catch (InvocationTargetException ite) {{
+            Throwable root = ite.getCause();
+            if (!(root instanceof IllegalStateException) || root.getCause() != null) {{
+                throw new AssertionError("Expected pre-GCM IllegalStateException(null, null), got: " + root);
+            }}
+        }}
+        System.out.println("CLOSURE_TAMPER_CAUSAL_CHAIN_OK");
+    }}
+}}
+""",
+        encoding="utf-8",
+    )
+    driver_classes = tmp_path / "driver_classes"
+    driver_classes.mkdir()
+    tc = find_jdk17_toolchain()
+    cp_sep = ";" if os.name == "nt" else ":"
+    subprocess.run(
+        [
+            str(tc.javac_bin),
+            "--release",
+            "17",
+            "-cp",
+            cp_sep.join([str(out_jar), *(str(j) for j in asm_jars)]),
+            "-d",
+            str(driver_classes),
+            str(driver_src / "TamperChainDriver.java"),
+        ],
+        check=True,
+        shell=False,
+    )
+    run_res = _run_java([driver_classes, out_jar, *asm_jars], "TamperChainDriver")
+    assert "CLOSURE_TAMPER_CAUSAL_CHAIN_OK" in run_res.stdout
+
+
+def test_closure_module_exclusion_overrides_package_prefix_overlap(
+    tmp_path: Path,
+) -> None:
+    """
+    Closure Audit #3:
+    Verify that excluding :core_lib skips ALL classes owned by :core_lib EVEN WHEN
+    :app's package (org.acme.p2) is a prefix of :core_lib's package (org.acme.p2.corelib)
+    under selection_mode='all_app_classes', and that the ledger accurately reports
+    included/excluded/transformed/skipped/uncovered modules.
+    """
+    from appshield.data_protection import analyze_project_string_targets
+
+    proj = tmp_path / "mm_proj"
+    proj.mkdir(parents=True)
+    (proj / "settings.gradle").write_text(
+        "include ':app', ':core_lib', ':shared_jvm'\n", encoding="utf-8"
+    )
+    (proj / "build.gradle").write_text(
+        "plugins { id 'com.android.application' version '8.2.2' apply false }\n",
+        encoding="utf-8",
+    )
+    (proj / "app").mkdir(parents=True)
+    (proj / "app" / "build.gradle").write_text(
+        "plugins { id 'com.android.application' }\n"
+        "android { namespace 'org.acme.p2' }\n"
+        "dependencies {\n"
+        "    implementation project(':core_lib')\n"
+        "    implementation project(':shared_jvm')\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    app_pkg = proj / "app" / "src" / "main" / "java" / "org" / "acme" / "p2"
+    app_pkg.mkdir(parents=True)
+    (app_pkg / "AppMain.java").write_text(
+        'package org.acme.p2;\npublic class AppMain { public static String s() { return "APP_OWNED_SECRET_111"; } }\n',
+        encoding="utf-8",
+    )
+
+    (proj / "core_lib").mkdir(parents=True)
+    (proj / "core_lib" / "build.gradle").write_text(
+        "plugins { id 'com.android.library' }\n"
+        "android { namespace 'org.acme.p2.corelib' }\n"
+        "dependencies { implementation project(':shared_jvm') }\n",
+        encoding="utf-8",
+    )
+    core_pkg = (
+        proj / "core_lib" / "src" / "main" / "java" / "org" / "acme" / "p2" / "corelib"
+    )
+    core_pkg.mkdir(parents=True)
+    (core_pkg / "CoreSecrets.java").write_text(
+        'package org.acme.p2.corelib;\npublic class CoreSecrets { public static String s() { return "CORE_LIB_EXCLUDED_222"; } }\n',
+        encoding="utf-8",
+    )
+
+    (proj / "shared_jvm").mkdir(parents=True)
+    (proj / "shared_jvm" / "build.gradle").write_text(
+        "plugins { id 'java-library' }\n", encoding="utf-8"
+    )
+    jvm_pkg = (
+        proj / "shared_jvm" / "src" / "main" / "java" / "org" / "acme" / "p2" / "jvm"
+    )
+    jvm_pkg.mkdir(parents=True)
+    (jvm_pkg / "JvmSecrets.java").write_text(
+        'package org.acme.p2.jvm;\npublic class JvmSecrets { public static String s() { return "JVM_OWNED_SECRET_333"; } }\n',
+        encoding="utf-8",
+    )
+
+    dp_cfg = DataProtectionConfig(
+        enabled=True,
+        selection_mode="all_app_classes",
+        exclude_modules=[":core_lib"],
+        fail_on_partial_coverage=False,
+    )
+    disc = discover_android_modules(proj, dp_cfg)
+    assert disc.coverage_status == "partial"
+    assert disc.uncovered_modules == [":core_lib"]
+    assert "org.acme.p2.corelib" not in disc.app_packages
+    assert "org.acme.p2" in disc.app_packages
+    assert "org.acme.p2.jvm" in disc.app_packages
+
+    policy = build_transform_policy_payload(
+        dp_cfg, disc, vault_class_name="com.appshield.vmm.VaultMM"
+    )
+    assert policy["excluded_modules"] == [":core_lib"]
+    assert ":app" in policy["included_modules"]
+    assert ":shared_jvm" in policy["included_modules"]
+    assert policy["class_to_module"]["org.acme.p2.corelib.CoreSecrets"] == ":core_lib"
+
+    # Compile all three modules separately into module-structured build dirs and transform together
+    tc = find_jdk17_toolchain()
+    app_out = proj / "app" / "build" / "classes"
+    core_out = proj / "core_lib" / "build" / "classes"
+    jvm_out = proj / "shared_jvm" / "build" / "libs"
+    for p in (app_out, core_out, jvm_out):
+        p.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            str(tc.javac_bin),
+            "--release",
+            "17",
+            "-d",
+            str(app_out),
+            str(app_pkg / "AppMain.java"),
+        ],
+        check=True,
+        shell=False,
+    )
+    subprocess.run(
+        [
+            str(tc.javac_bin),
+            "--release",
+            "17",
+            "-d",
+            str(core_out),
+            str(core_pkg / "CoreSecrets.java"),
+        ],
+        check=True,
+        shell=False,
+    )
+    jvm_classes = tmp_path / "jvm_cls"
+    jvm_classes.mkdir()
+    subprocess.run(
+        [
+            str(tc.javac_bin),
+            "--release",
+            "17",
+            "-d",
+            str(jvm_classes),
+            str(jvm_pkg / "JvmSecrets.java"),
+        ],
+        check=True,
+        shell=False,
+    )
+    jvm_jar = jvm_out / "shared_jvm.jar"
+    subprocess.run(
+        [
+            str(tc.jar_bin),
+            "--create",
+            "--file",
+            str(jvm_jar),
+            "-C",
+            str(jvm_classes),
+            ".",
+        ],
+        check=True,
+        shell=False,
+    )
+
+    asm_jars = find_offline_asm_jars()
+    core_jar = build_vault_core_jar(tmp_path / "vcore.jar", work_dir=tmp_path / "cw")
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    out_jar = tmp_path / "out.jar"
+    ledger = run_bytecode_transform_cli(
+        core_jar=core_jar,
+        asm_jars=asm_jars,
+        policy_file=policy_path,
+        out_jar=out_jar,
+        ledger_file=tmp_path / "ledger.json",
+        input_dirs=[app_out, core_out],
+        input_jars=[jvm_jar],
+    )
+
+    # Excluded :core_lib MUST remain untransformed and MUST NOT enter Vault!
+    assert "APP_OWNED_SECRET_111" in ledger.targets_plaintext
+    assert "JVM_OWNED_SECRET_333" in ledger.targets_plaintext
+    assert "CORE_LIB_EXCLUDED_222" not in ledger.targets_plaintext
+    assert ledger.excluded_modules == (":core_lib",)
+    assert ":core_lib" in ledger.skipped_modules
+    assert ":core_lib" in ledger.uncovered_modules
+    assert ":core_lib" not in ledger.transformed_modules
+    assert ":app" in ledger.transformed_modules
+    assert ":shared_jvm" in ledger.transformed_modules
+    assert ledger.module_excluded_skipped_count >= 1
+
+    with zipfile.ZipFile(out_jar, "r") as zf:
+        assert b"CORE_LIB_EXCLUDED_222" in zf.read(
+            "org/acme/p2/corelib/CoreSecrets.class"
+        )
+        assert b"APP_OWNED_SECRET_111" not in zf.read("org/acme/p2/AppMain.class")
+        assert b"JVM_OWNED_SECRET_333" not in zf.read(
+            "org/acme/p2/jvm/JvmSecrets.class"
+        )
+
+    # CHK-VLT-01 MUST still fail honestly for partial coverage!
+    analysis = analyze_project_string_targets(proj, dp_cfg)
+    assert analysis.discovery.coverage_status == "partial"
+    engine = VerificationEngine(project_name="ClosureMM")
+    fake_apk = _package_apk(
+        {"classes.dex": create_synthetic_dex(["La;"], ["safe"])}, tmp_path / "a.apk"
+    )
+    res_vlt = engine.check_vlt_01(
+        fake_apk,
+        dp_cfg,
+        analysis,
+        vault_applied=True,
+        vault_ledger=ledger,
+        transform_expected=True,
+    )
+    assert res_vlt.status == "FAIL"
+    assert res_vlt.outcome == "FAILED"
+
+
+def test_closure_kotlin_dsl_vs_kotlin_source_boundary(tmp_path: Path) -> None:
+    """
+    Closure Audit #4:
+    Clarify boundary between Kotlin Gradle DSL (*.gradle.kts) with Java sources vs Kotlin
+    application sources (.kt) requiring org.jetbrains.kotlin.android plugin.
+    """
+    unrelated_fixture = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "unrelated_android_gradle_project"
+    )
+    disc_unrelated = discover_android_modules(unrelated_fixture)
+    mobile_mod = next(m for m in disc_unrelated.modules if m.module_path == ":mobile")
+    assert (
+        mobile_mod.build_file is not None
+        and mobile_mod.build_file.name == "build.gradle.kts"
+    )
+    assert mobile_mod.languages == ["java"]
+
+    kt_proj = tmp_path / "kt_src_proj"
+    kt_proj.mkdir(parents=True)
+    (kt_proj / "settings.gradle.kts").write_text('include(":app")\n', encoding="utf-8")
+    (kt_proj / "app" / "src" / "main" / "kotlin" / "com" / "acme" / "kt").mkdir(
+        parents=True
+    )
+    (kt_proj / "app" / "build.gradle.kts").write_text(
+        'plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }\n'
+        'android { namespace = "com.acme.kt" }\n',
+        encoding="utf-8",
+    )
+    (
+        kt_proj
+        / "app"
+        / "src"
+        / "main"
+        / "kotlin"
+        / "com"
+        / "acme"
+        / "kt"
+        / "KtSecrets.kt"
+    ).write_text(
+        'package com.acme.kt\nclass KtSecrets { fun k(): String = "KT_SOURCE_STR" }\n',
+        encoding="utf-8",
+    )
+    disc_kt = discover_android_modules(kt_proj)
+    kt_mod = next(m for m in disc_kt.modules if m.module_path == ":app")
+    assert kt_mod.languages == ["kotlin"]
+    assert "com.acme.kt.KtSecrets" in kt_mod.source_classes
+    assert "com.acme.kt.KtSecretsKt" in kt_mod.source_classes

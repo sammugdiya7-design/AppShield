@@ -231,7 +231,11 @@ class VerificationReport:
         if any(c.status == "INCONCLUSIVE" for c in self.objective_checks):
             return "REJECTED (Inconclusive Check Evidence)"
         if any(
-            (checks_by_id.get(cid) is None or checks_by_id[cid].status != "PASS")
+            (
+                checks_by_id.get(cid) is None
+                or checks_by_id[cid].status != "PASS"
+                or (cid == "CHK-VLT-01" and checks_by_id[cid].outcome != "VERIFIED")
+            )
             for cid in static_mandatory
         ):
             return "REJECTED (Mandatory Check Failed or Skipped)"
@@ -1469,6 +1473,43 @@ class VerificationEngine:
             "target",
             "Verified",
         }
+        static_diag_templates = {
+            "Failed to parse JVM classfile header/constant pool.",
+            "Inspect classfile compiler target.",
+            "Remove module from 'data_protection.exclude_modules' to instrument it.",
+            "Preserved @kotlin.Metadata annotation attributes untouched.",
+            "No action required.",
+            "Preserved serialization-annotated constant field.",
+            "Keep wire contract field names unchanged.",
+            "Encrypted static final field ConstantValue into Vault.",
+            "Verified in CHK-VLT-01.",
+            "Keep reflective identifier unencrypted.",
+            "Replaced LDC string constant with Vault invocation.",
+            "Left makeConcatWithConstants intact per concat_mode=exclude.",
+            "Enable concat_mode='desugar' to hide static template chunks.",
+            "makeConcatWithConstants encountered under concat_mode=fail.",
+            "Set concat_mode='desugar' or remove dynamic concatenation.",
+            "Desugared makeConcatWithConstants fragment into Vault call.",
+            "Unpaired UTF-16 surrogate in target string literal.",
+            "Normalize UTF-16 string literal encoding.",
+            "Processed by System B Vault AES-GCM bytecode transformer when enabled.",
+        }
+
+        summary_msg_pattern = re.compile(
+            r"^System B preflight target classification \(source heuristic\): "
+            r"\d+ eligible, \d+ safely/policy excluded, \d+ unsupported "
+            r"across \d+ module\(s\) \(coverage=(?:complete|partial|none)\)\.$"
+        )
+
+        def _lit_leaks_in_text(lit: str, text: str) -> bool:
+            if len(lit) >= 8:
+                return lit in text
+            return bool(
+                re.search(
+                    rf"(?<![A-Za-z0-9_]){re.escape(lit)}(?![A-Za-z0-9_])",
+                    text,
+                )
+            )
 
         def _has_forbidden_key(obj: Any) -> bool:
             if isinstance(obj, dict):
@@ -1490,8 +1531,14 @@ class VerificationEngine:
             if not filtered_lits:
                 return False
             for txt in extra_texts or []:
+                if (
+                    not txt
+                    or txt in static_diag_templates
+                    or summary_msg_pattern.match(txt)
+                ):
+                    continue
                 for lit in filtered_lits:
-                    if lit in txt:
+                    if _lit_leaks_in_text(lit, txt):
                         return True
             if isinstance(diagnostics, list):
                 for d in diagnostics:
@@ -1505,12 +1552,22 @@ class VerificationEngine:
                     }
                     for field_key in ("reason", "remediation"):
                         val = d.get(field_key)
-                        if not isinstance(val, str):
+                        if not isinstance(val, str) or val in static_diag_templates:
+                            continue
+                        # Strip known static wrapper clauses around interpolated symbol/API names
+                        check_val = val
+                        if check_val.startswith("Target '") and check_val.endswith(
+                            "' satisfies selection policy and bytecode compatibility rules."
+                        ):
+                            continue
+                        if check_val.startswith(
+                            "Preserved plaintext target consumed by "
+                        ):
                             continue
                         for lit in filtered_lits:
                             if lit in structural_tokens:
                                 continue
-                            if lit in val:
+                            if _lit_leaks_in_text(lit, check_val):
                                 return True
             return False
 

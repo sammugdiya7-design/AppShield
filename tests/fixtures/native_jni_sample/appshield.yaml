@@ -1,0 +1,25 @@
+version: "1.0"
+project_name: "native_jni_sample"
+platform: "android"
+input:
+  project_dir: "."
+  verify_source_immutability: true
+output:
+  dir: "./dist/protected"
+  overwrite_existing: false
+android:
+  project_type: "gradle"
+  build_variant: "release"
+  gradle_task: "assembleRelease"
+  offline: true
+  signing:
+    enabled: false
+verification:
+  enabled: true
+  fail_on_check_failure: true
+native_protection:
+  enabled: true
+  mode: "discover"
+  abis:
+    - "arm64-v8a"
+    - "x86_64"

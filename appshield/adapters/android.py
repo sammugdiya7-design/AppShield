@@ -796,6 +796,25 @@ class AndroidPipelineAdapter(PlatformAdapter):
           15. Export protected artifact only when release acceptance conditions are met.
           16. Clean up staging files safely.
         """
+        # 1a. System C1 boundary: native compilation is not implemented yet (planned for C2)
+        if (
+            config.native_protection.enabled
+            and config.native_protection.mode == "compile"
+        ):
+            return ProtectionResult(
+                success=False,
+                protected_artifact_path=None,
+                logs=[
+                    "Native protection requested 'mode: compile', which is not implemented in System C1."
+                ],
+                error_message=(
+                    "Unsupported native protection mode 'compile': System C1 provides offline "
+                    "native discovery, toolchain diagnostics, and ELF inspection only; native "
+                    "compilation and protection are planned for C2+ and not implemented."
+                ),
+                metadata={"error_type": "UnsupportedNativeCompilation"},
+            )
+
         # 1. Validate project structure and release build configuration
         inspection = self.validate_project(config.input.project_dir)
         if not inspection.is_supported:
@@ -1321,7 +1340,9 @@ class AndroidPipelineAdapter(PlatformAdapter):
                             "signature_type": signing_res.signature_type,
                             "is_aligned": str(signing_res.is_aligned),
                             "build_succeeded": "False",
-                            "is_symbol_verified": str(verification_report.is_symbol_verified),
+                            "is_symbol_verified": str(
+                                verification_report.is_symbol_verified
+                            ),
                             "is_vault_protected": "False",
                             "vault_verification_status": verification_report.vault_verification_status,
                             "protection_tier": verification_report.protection_tier,

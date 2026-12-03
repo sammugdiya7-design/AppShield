@@ -252,6 +252,18 @@ def cmd_doctor(project_dir: Path | None = None) -> int:
     print(
         "  Info : No local build history cache is stored; build validation runs live during 'appshield protect'."
     )
+    from appshield.doctor import get_native_toolchain_reports
+
+    native_reports = get_native_toolchain_reports()
+    print("-----------------------------------------------------------------")
+    print("Native Toolchain Discovery Status (System C1 - Optional Offline Audit):")
+    for n_item in native_reports:
+        n_tag = "[FOUND]" if n_item.is_available else "[OPTIONAL]"
+        print(f"{n_tag:<11} {n_item.name}")
+        if n_item.is_available and (n_item.version or n_item.path):
+            print(f"            Version/Path: {n_item.version or n_item.path}")
+        elif n_item.remediation_hint:
+            print(f"            Detail: {n_item.remediation_hint}")
     print("-----------------------------------------------------------------")
     if all_required_ok:
         print("Status: All required prerequisites are met.")
@@ -584,23 +596,17 @@ def cmd_verify(
         print(
             f"  - Symbol Obfuscation (R8)    : {'YES' if report.is_symbol_verified else 'NO'}"
         )
-        print(
-            f"  - Vault Protection (System B): {report.vault_verification_status}"
-        )
+        print(f"  - Vault Protection (System B): {report.vault_verification_status}")
         print(f"  - Protection Tier            : {report.protection_tier}")
         print("Verified Protected Release: YES")
     elif policy.status_label == "STATIC_PASSED":
         print(f"\nVerification Status: STATIC CHECKS PASSED — {policy.message}")
-        print(
-            f"  - Vault Protection (System B): {report.vault_verification_status}"
-        )
+        print(f"  - Vault Protection (System B): {report.vault_verification_status}")
     elif policy.status_label == "UNVERIFIED":
         print(f"\nVerification Status: UNVERIFIED — {policy.message}")
     else:
         print(f"\nVerification Status: REJECTED — {policy.message}")
-        print(
-            f"  - Vault Protection (System B): {report.vault_verification_status}"
-        )
+        print(f"  - Vault Protection (System B): {report.vault_verification_status}")
 
     print(f"Android Installation Ready: {report.installation_readiness_status}")
     return policy.command_exit_code

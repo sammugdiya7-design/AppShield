@@ -472,10 +472,10 @@ AppShield enforces a precise local-first operational and network policy:
 |   [Active]   Multi-project validation across Groovy and Kotlin DSL projects     |
 |                                                                                 |
 | MILESTONE 2: ADVANCED CODE & STRING PROTECTION                                  |
-|   [Active]   System B String Vault Part 1 & Part 2 verified (AES-256-GCM/ASM + live offline Gradle/AGP/R8 multi-module builds & Android 37 ART runtime + tamper rejection); numeric constants, asset vaulting & control-flow planned |
+|   [Active]   System B String Vault Parts 1 & 2 + Closure Audit CONDITIONALLY VERIFIED (AES-256-GCM/ASM + live offline Gradle/AGP/R8 multi-module builds, strict Vault vs R8 status separation, module exclusion boundaries & Android 37 ART `AEADBadTagException` tamper proof; physical ARM64 & offline Kotlin `.kt` plugin compilation untested; numeric constants, asset vaulting & control-flow planned) |
 |                                                                                 |
 | MILESTONE 3: NATIVE HARDENING & ASSET SHIELD                                    |
-|   [Planned]  Selective JNI/C++ logic compilation; encrypted asset storage       |
+|   [Active]   System C0 audit & System C1 offline foundations implemented (`NativeProtectionConfig`, `native_toolchain.py`, `native_discovery.py`, defensive `elf.py` + synthetic tests; NDK r30 `30.0.16248370` candidate pending C2 AGP/NDK compatibility gate; C2–C6 native builds/protection & encrypted asset storage pending) |
 |                                                                                 |
 | MILESTONE 4: RUNTIME DEFENSE & INTEGRITY MONITORING                             |
 |   [Planned]  Anti-debug, anti-Frida/hooking, in-memory DEX integrity checks     |
