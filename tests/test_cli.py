@@ -697,7 +697,11 @@ android:
     captured_config = []
 
     def mock_stage_and_protect(
-        self, config, mapping_out=None, allow_production_signing=False
+        self,
+        config,
+        mapping_out=None,
+        allow_production_signing=False,
+        native_symbols_out=None,
     ):
         captured_config.append(config)
         return ProtectionResult(

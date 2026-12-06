@@ -475,7 +475,7 @@ AppShield enforces a precise local-first operational and network policy:
 |   [Active]   System B String Vault Parts 1 & 2 + Closure Audit CONDITIONALLY VERIFIED (AES-256-GCM/ASM + live offline Gradle/AGP/R8 multi-module builds, strict Vault vs R8 status separation, module exclusion boundaries & Android 37 ART `AEADBadTagException` tamper proof; physical ARM64 & offline Kotlin `.kt` plugin compilation untested; numeric constants, asset vaulting & control-flow planned) |
 |                                                                                 |
 | MILESTONE 3: NATIVE HARDENING & ASSET SHIELD                                    |
-|   [Active]   System C0 audit & System C1 offline foundations implemented (`NativeProtectionConfig`, `native_toolchain.py`, `native_discovery.py`, defensive `elf.py` + synthetic tests; NDK r30 `30.0.16248370` candidate pending C2 AGP/NDK compatibility gate; C2–C6 native builds/protection & encrypted asset storage pending) |
+|   [Active]   System C0–C4 implemented & verified within scope (`native_toolchain.py`, `native_discovery.py`, `elf.py`, `native_protection.py`, `jni_protection.py`, `--native-symbols-out`, `CHK-NAT-01`, `CHK-JNI-01`, real NDK r30 `30.0.16248370` + CMake `3.22.1` dual-ABI builds & `Pixel_7` `x86_64` JNI runtime across static, dynamic `RegisterNatives`, overloaded, and escaped methods; physical ARM64 runtime, 16 KB full compliance, C5–C6 & encrypted asset storage pending) |
 |                                                                                 |
 | MILESTONE 4: RUNTIME DEFENSE & INTEGRITY MONITORING                             |
 |   [Planned]  Anti-debug, anti-Frida/hooking, in-memory DEX integrity checks     |

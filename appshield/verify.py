@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import zipfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -191,6 +192,90 @@ class VerificationReport:
         return "INCOMPLETE"
 
     @property
+    def is_native_verified(self) -> bool:
+        """Whether System C3 native symbol visibility & JNI export verification passed CHK-NAT-01."""
+        if not self.is_verified_protected:
+            return False
+        if not bool(self.artifact.get("native_protection_enabled", False)):
+            return False
+        return any(
+            c.check_id == "CHK-NAT-01"
+            and c.status == "PASS"
+            and c.outcome == "VERIFIED"
+            for c in self.objective_checks
+        )
+
+    @property
+    def native_verification_status(self) -> str:
+        """Precise System C native verification status separate from R8 and System B Vault."""
+        np_enabled = bool(self.artifact.get("native_protection_enabled", False))
+        nat_chk = next(
+            (c for c in self.objective_checks if c.check_id == "CHK-NAT-01"), None
+        )
+        if not np_enabled and (nat_chk is None or nat_chk.status == "SKIPPED"):
+            return "DISABLED"
+        if self.is_native_verified:
+            return "VERIFIED"
+        if nat_chk is None:
+            return "MISSING_EVIDENCE"
+        metric_lower = nat_chk.observed_metric.lower()
+        if "partial" in metric_lower or "coverage" in metric_lower:
+            return "PARTIAL_COVERAGE"
+        if nat_chk.status == "SKIPPED":
+            return (
+                "DISCOVERY_ONLY"
+                if not self.artifact.get("native_required", False)
+                else "MISSING_EVIDENCE"
+            )
+        if nat_chk.status == "INCONCLUSIVE":
+            return "INCONCLUSIVE"
+        if nat_chk.status == "FAIL":
+            return "FAILED"
+        return "INCOMPLETE"
+
+    @property
+    def is_jni_verified(self) -> bool:
+        """Whether System C4 JNI discovery, R8 compatibility & ABI bindings passed CHK-JNI-01."""
+        if not self.is_verified_protected:
+            return False
+        if not bool(self.artifact.get("native_protection_enabled", False)):
+            return False
+        return any(
+            c.check_id == "CHK-JNI-01"
+            and c.status == "PASS"
+            and c.outcome == "VERIFIED"
+            for c in self.objective_checks
+        )
+
+    @property
+    def jni_verification_status(self) -> str:
+        """Precise System C4 JNI verification status separate from CHK-NAT-01."""
+        np_enabled = bool(self.artifact.get("native_protection_enabled", False))
+        jni_chk = next(
+            (c for c in self.objective_checks if c.check_id == "CHK-JNI-01"), None
+        )
+        if not np_enabled and (jni_chk is None or jni_chk.status == "SKIPPED"):
+            return "DISABLED"
+        if self.is_jni_verified:
+            return "VERIFIED"
+        if jni_chk is None:
+            return "MISSING_EVIDENCE"
+        metric_lower = jni_chk.observed_metric.lower()
+        if "partial" in metric_lower or "incomplete" in metric_lower:
+            return "PARTIAL_COVERAGE"
+        if jni_chk.status == "SKIPPED":
+            return (
+                "DISCOVERY_ONLY"
+                if not self.artifact.get("jni_required", False)
+                else "MISSING_EVIDENCE"
+            )
+        if jni_chk.status == "INCONCLUSIVE":
+            return "INCONCLUSIVE"
+        if jni_chk.status == "FAIL":
+            return "FAILED"
+        return "INCOMPLETE"
+
+    @property
     def protection_tier(self) -> str:
         """Explicit protection tier distinguishing R8 baseline vs full Vault + R8."""
         if self.is_verified_protected and self.is_vault_protected:
@@ -227,6 +312,14 @@ class VerificationReport:
             "vault_required", False
         ):
             static_mandatory.add("CHK-VLT-01")
+        if self.artifact.get("native_protection_enabled", False) and self.artifact.get(
+            "native_required", False
+        ):
+            static_mandatory.add("CHK-NAT-01")
+        if self.artifact.get("native_protection_enabled", False) and self.artifact.get(
+            "jni_required", False
+        ):
+            static_mandatory.add("CHK-JNI-01")
 
         if any(c.status == "INCONCLUSIVE" for c in self.objective_checks):
             return "REJECTED (Inconclusive Check Evidence)"
@@ -235,6 +328,8 @@ class VerificationReport:
                 checks_by_id.get(cid) is None
                 or checks_by_id[cid].status != "PASS"
                 or (cid == "CHK-VLT-01" and checks_by_id[cid].outcome != "VERIFIED")
+                or (cid == "CHK-NAT-01" and checks_by_id[cid].outcome != "VERIFIED")
+                or (cid == "CHK-JNI-01" and checks_by_id[cid].outcome != "VERIFIED")
             )
             for cid in static_mandatory
         ):
@@ -294,6 +389,10 @@ class VerificationReport:
             "is_symbol_verified": self.is_symbol_verified,
             "is_vault_protected": self.is_vault_protected,
             "vault_verification_status": self.vault_verification_status,
+            "is_native_verified": self.is_native_verified,
+            "native_verification_status": self.native_verification_status,
+            "is_jni_verified": self.is_jni_verified,
+            "jni_verification_status": self.jni_verification_status,
             "protection_tier": self.protection_tier,
             "is_verified_protected": self.is_verified_protected,
             "verification_status": self.verification_status,
@@ -400,6 +499,12 @@ def evaluate_verification_policy(
     )
     if vault_required:
         applicable_mandatory.add("CHK-VLT-01")
+    native_required = bool(
+        report.artifact.get("native_protection_enabled", False)
+        and report.artifact.get("native_required", False)
+    )
+    if native_required:
+        applicable_mandatory.add("CHK-NAT-01")
 
     checks_by_id = {c.check_id: c for c in report.objective_checks}
     missing_or_failed: list[str] = []
@@ -407,7 +512,7 @@ def evaluate_verification_policy(
         chk = checks_by_id.get(cid)
         if chk is None or chk.status != "PASS":
             missing_or_failed.append(f"{cid}:{chk.status if chk else 'MISSING'}")
-        elif cid == "CHK-VLT-01" and chk.outcome != "VERIFIED":
+        elif cid in ("CHK-VLT-01", "CHK-NAT-01") and chk.outcome != "VERIFIED":
             missing_or_failed.append(f"{cid}:{chk.outcome}")
 
     # If build check ran and failed/was disabled explicitly by config, always treat as mandatory failure
@@ -2198,6 +2303,511 @@ class VerificationEngine:
             recommendation=rec,
         )
 
+    def check_nat_01(
+        self,
+        apk_path: Path | None,
+        *,
+        native_protection_config: Any = None,
+        native_discovery: Any = None,
+        native_ledger: Any = None,
+        native_symbols_out: Path | None = None,
+    ) -> ObjectiveCheckResult:
+        """
+        CHK-NAT-01: System C3 Native Symbol Visibility, Stripping & JNI Export Verification.
+        Separately verifies compiler/linker visibility restriction, debug stripping,
+        ABI parity, JNI export preservation, and private symbol retention.
+        """
+        proves = (
+            "Empirically inspects compiled .so ELF .dynsym/.symtab/.debug_* tables, "
+            "ABI coverage, internal symbol suppression, and JNI export preservation."
+        )
+        does_not_prove = (
+            "Does not prove control-flow obfuscation, string encryption, anti-Frida, "
+            "or ARM64 hardware execution unless separately tested."
+        )
+
+        if native_protection_config is None or not native_protection_config.enabled:
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-01",
+                name="System C3 Native Symbol & JNI Verification",
+                category="native_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Native protection disabled (native_protection.enabled=false).",
+                details={"native_enabled": False},
+                recommendation="Enable 'native_protection.enabled: true' with mode 'compile' or 'protect'.",
+            )
+
+        if native_protection_config.mode in ("discover", "inspect"):
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-01",
+                name="System C3 Native Symbol & JNI Verification",
+                category="native_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=(
+                    f"Discovery/inspection mode ('mode={native_protection_config.mode}') "
+                    "does not apply native symbol protection."
+                ),
+                details={"native_enabled": True, "mode": native_protection_config.mode},
+                recommendation="Set 'native_protection.mode: protect' to apply C3 compiler/linker protection.",
+            )
+
+        if apk_path is None or not apk_path.is_file():
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-01",
+                name="System C3 Native Symbol & JNI Verification",
+                category="native_protection",
+                outcome="FAILED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="APK artifact unavailable for native ELF verification.",
+                details={"apk_present": False},
+                recommendation="Run 'appshield protect' with a valid Android native build.",
+            )
+
+        if native_ledger is None or not getattr(
+            native_ledger, "protection_applied", False
+        ):
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-01",
+                name="System C3 Native Symbol & JNI Verification",
+                category="native_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Missing System C3 native build ledger; cannot verify flags were applied.",
+                details={"ledger_present": False},
+                recommendation="Ensure staged native protection ran during Gradle build.",
+            )
+
+        if (
+            native_discovery is not None
+            and native_discovery.coverage_status == "partial"
+            and (
+                native_protection_config.fail_on_partial_coverage
+                or native_discovery.uncovered_modules
+            )
+        ):
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-01",
+                name="System C3 Native Symbol & JNI Verification",
+                category="native_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=(
+                    f"Partial native coverage detected (uncovered={list(native_discovery.uncovered_modules)})."
+                ),
+                details={
+                    "coverage_status": native_discovery.coverage_status,
+                    "uncovered_modules": list(native_discovery.uncovered_modules),
+                },
+                recommendation="Include uncovered native modules or review excluded/third-party libraries.",
+            )
+
+        from fnmatch import fnmatchcase
+
+        from appshield.dex import extract_apk_native_methods
+        from appshield.native_discovery import inspect_packaged_native_libraries
+        from appshield.native_protection import compute_jni_symbol_name
+
+        # Check APK never leaks private symbol artifacts
+        with zipfile.ZipFile(apk_path, "r") as zf:
+            leaked_sym_entries = [
+                n
+                for n in zf.namelist()
+                if n.endswith(
+                    (
+                        ".sym",
+                        ".map",
+                        "native_symbols_manifest.json",
+                        "appshield_native_ledger.json",
+                    )
+                )
+            ]
+        if leaked_sym_entries:
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-01",
+                name="System C3 Native Symbol & JNI Verification",
+                category="native_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=f"Private native symbol artifacts leaked into APK: {leaked_sym_entries}",
+                details={"leaked_apk_entries": leaked_sym_entries},
+                recommendation="Ensure private symbol artifacts are written strictly outside APK packaging.",
+            )
+
+        packaged_libs = inspect_packaged_native_libraries(apk_path)
+        if not packaged_libs:
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-01",
+                name="System C3 Native Symbol & JNI Verification",
+                category="native_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="No packaged .so libraries found in APK despite native protection enabled.",
+                details={"packaged_libs_count": 0},
+                recommendation="Verify native module CMake/ndk-build produced .so libraries.",
+            )
+
+        expected_abis = set(getattr(native_ledger, "abis_expected", ()) or ())
+        packaged_abis = {lib.abi for lib in packaged_libs}
+        missing_abis = sorted(expected_abis - packaged_abis)
+        if missing_abis:
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-01",
+                name="System C3 Native Symbol & JNI Verification",
+                category="native_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=f"Expected ABI(s) skipped in packaged APK: {missing_abis}",
+                details={
+                    "expected_abis": sorted(expected_abis),
+                    "packaged_abis": sorted(packaged_abis),
+                    "missing_abis": missing_abis,
+                },
+                recommendation="Ensure Gradle abiFilters and native toolchain compiled all expected ABIs.",
+            )
+
+        dex_native_pairs = extract_apk_native_methods(apk_path)
+        dex_jni_candidates = {
+            compute_jni_symbol_name(cls_name, meth_name)
+            for cls_name, meth_name in dex_native_pairs
+        }
+        expected_source_jni = set(
+            getattr(native_ledger, "expected_jni_symbols", ()) or ()
+        )
+        allowed_patterns = list(getattr(native_ledger, "allowed_exports", ()) or ())
+        unstripped_internal_map: dict[str, tuple[str, ...]] = dict(
+            getattr(native_ledger, "unstripped_internal_symbols", {}) or {}
+        )
+
+        # Also identify which JNI exports were actually expected based on unstripped/source/DEX
+        failures: list[str] = []
+        lib_reports: list[dict[str, Any]] = []
+        for lib in packaged_libs:
+            if lib.elf_info is None:
+                failures.append(
+                    f"{lib.abi}/{lib.name}: ELF parse failed ({lib.parse_error})"
+                )
+                continue
+            if lib.abi_matches is False:
+                failures.append(f"{lib.abi}/{lib.name}: {lib.abi_match_detail}")
+            if not lib.elf_info.has_section_headers:
+                failures.append(
+                    f"{lib.abi}/{lib.name}: missing section headers; cannot verify .dynsym"
+                )
+                continue
+
+            exports = set(lib.elf_info.exported_dynamic_symbols)
+            if native_protection_config.strip_debug_symbols and (
+                lib.elf_info.has_symtab or lib.elf_info.has_debug_sections
+            ):
+                failures.append(
+                    f"{lib.abi}/{lib.name}: unstripped debug/symtab sections present in release APK"
+                )
+
+            # Check internal symbols from unstripped .symtab did NOT leak into .dynsym
+            key_str = f"{lib.abi}/{lib.name}"
+            internal_cands = set(unstripped_internal_map.get(key_str, ()))
+            leaked_internal = sorted(
+                sym
+                for sym in (exports & internal_cands)
+                if not any(fnmatchcase(sym, pat) for pat in allowed_patterns)
+            )
+            if leaked_internal:
+                failures.append(
+                    f"{lib.abi}/{lib.name}: internal symbol(s) unexpectedly exported in .dynsym: {leaked_internal}"
+                )
+
+            if native_protection_config.disallow_unexpected_exports:
+                unexpected = sorted(
+                    sym
+                    for sym in exports
+                    if not sym.startswith(("Java_", "JNI_OnLoad", "JNI_OnUnload"))
+                    and not any(fnmatchcase(sym, pat) for pat in allowed_patterns)
+                )
+                if unexpected:
+                    failures.append(
+                        f"{lib.abi}/{lib.name}: unexpected non-JNI export(s) in .dynsym: {unexpected}"
+                    )
+
+            if native_protection_config.preserve_jni_exports:
+                has_jni_onload = "JNI_OnLoad" in exports
+                has_any_java_export = any(s.startswith("Java_") for s in exports)
+                if (
+                    not has_jni_onload
+                    and not has_any_java_export
+                    and (dex_jni_candidates or expected_source_jni)
+                ):
+                    failures.append(
+                        f"{lib.abi}/{lib.name}: no JNI_OnLoad or Java_* exports preserved in .dynsym"
+                    )
+                if not has_jni_onload and dex_jni_candidates:
+                    missing_static = sorted(
+                        c
+                        for c in dex_jni_candidates
+                        if c not in exports
+                        and not any(e.startswith(f"{c}__") for e in exports)
+                    )
+                    if missing_static:
+                        failures.append(
+                            f"{lib.abi}/{lib.name}: missing static JNI export(s) {missing_static} without JNI_OnLoad"
+                        )
+
+            lib_reports.append(
+                {
+                    "abi": lib.abi,
+                    "library": lib.name,
+                    "sha256": lib.elf_info.sha256,
+                    "exported_dynsym": sorted(exports),
+                    "has_symtab": lib.elf_info.has_symtab,
+                    "has_debug_sections": lib.elf_info.has_debug_sections,
+                }
+            )
+
+        if native_symbols_out is not None and not getattr(
+            native_ledger, "retained_symbol_files", ()
+        ):
+            failures.append(
+                "Requested '--native-symbols-out' produced zero retained unstripped symbol files."
+            )
+
+        if failures:
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-01",
+                name="System C3 Native Symbol & JNI Verification",
+                category="native_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="; ".join(failures),
+                details={
+                    "failures": failures,
+                    "libraries": lib_reports,
+                    "flags_applied": True,
+                },
+                recommendation="Review native visibility flags, --version-script, JNI exports, and strip configuration.",
+            )
+
+        return ObjectiveCheckResult(
+            check_id="CHK-NAT-01",
+            name="System C3 Native Symbol & JNI Verification",
+            category="native_protection",
+            outcome="VERIFIED",
+            status="PASS",
+            what_it_proves=proves,
+            what_it_does_not_prove=does_not_prove,
+            observed_metric=(
+                f"Verified {len(lib_reports)} .so binary/binaries across ABI(s) {sorted(packaged_abis)}: "
+                "internal symbols hidden from .dynsym, required JNI exports preserved, and debug sections stripped."
+            ),
+            details={
+                "flags_applied": True,
+                "visibility_restricted": True,
+                "debug_stripped": bool(native_protection_config.strip_debug_symbols),
+                "jni_exports_preserved": bool(
+                    native_protection_config.preserve_jni_exports
+                ),
+                "retained_symbol_files": list(
+                    getattr(native_ledger, "retained_symbol_files", ()) or ()
+                ),
+                "libraries": lib_reports,
+            },
+        )
+
+    def check_jni_01(
+        self,
+        apk_path: Path | None,
+        *,
+        native_protection_config: Any = None,
+        jni_discovery: Any = None,
+        mapping_file: Path | None = None,
+        expected_abis: tuple[str, ...] = (),
+    ) -> ObjectiveCheckResult:
+        """
+        CHK-JNI-01: System C4 JNI Protection & Compatibility Verification.
+
+        Correlates Java/Kotlin source `native`/`external fun` declarations,
+        C/C++ static `Java_*` and dynamic `RegisterNatives` registrations,
+        compiled APK DEX `ACC_NATIVE` methods, R8 `mapping.txt`, and packaged
+        ELF `.dynsym` exports across all expected ABIs.
+        Never returns PASS from source scanning alone.
+        """
+        proves = (
+            "Empirically verifies compiled DEX ACC_NATIVE declarations, R8 mapping "
+            "preservation of JNI classes/methods, static Java_* ELF exports, dynamic "
+            "RegisterNatives signatures + JNI_OnLoad exports, and System.loadLibrary targets."
+        )
+        does_not_prove = (
+            "Does not prove runtime execution on physical ARM64 devices, or completeness "
+            "for arbitrary obfuscated/macro-generated C++ JNI registration beyond static analysis."
+        )
+
+        if native_protection_config is None or not getattr(
+            native_protection_config, "enabled", False
+        ):
+            return ObjectiveCheckResult(
+                check_id="CHK-JNI-01",
+                name="System C4 JNI Binding & R8 Compatibility",
+                category="jni_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Native protection disabled (native_protection.enabled=false).",
+                details={"native_enabled": False},
+            )
+
+        if not getattr(native_protection_config, "verify_jni_bindings", True):
+            return ObjectiveCheckResult(
+                check_id="CHK-JNI-01",
+                name="System C4 JNI Binding & R8 Compatibility",
+                category="jni_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="JNI binding verification disabled (verify_jni_bindings=false).",
+                details={"native_enabled": True, "verify_jni_bindings": False},
+            )
+
+        if native_protection_config.mode in ("discover", "inspect"):
+            return ObjectiveCheckResult(
+                check_id="CHK-JNI-01",
+                name="System C4 JNI Binding & R8 Compatibility",
+                category="jni_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=(
+                    f"Discovery/inspection mode ('mode={native_protection_config.mode}') "
+                    "does not compile or verify APK JNI bindings."
+                ),
+                details={"native_enabled": True, "mode": native_protection_config.mode},
+                recommendation="Set 'native_protection.mode: protect' to verify compiled APK JNI bindings.",
+            )
+
+        if apk_path is None or not apk_path.is_file():
+            return ObjectiveCheckResult(
+                check_id="CHK-JNI-01",
+                name="System C4 JNI Binding & R8 Compatibility",
+                category="jni_protection",
+                outcome="FAILED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="APK artifact unavailable for JNI DEX/ELF verification.",
+                details={"apk_present": False},
+                recommendation="Run 'appshield protect' with a valid Android native build.",
+            )
+
+        if jni_discovery is None:
+            return ObjectiveCheckResult(
+                check_id="CHK-JNI-01",
+                name="System C4 JNI Binding & R8 Compatibility",
+                category="jni_protection",
+                outcome="FAILED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="JNI discovery report unavailable; cannot correlate source/C++ bindings against APK.",
+                details={"jni_discovery_present": False},
+                recommendation="Run JNI discovery via AndroidPipelineAdapter before verification.",
+            )
+
+        from appshield.jni_protection import verify_jni_compatibility
+
+        summary = verify_jni_compatibility(
+            apk_path=apk_path,
+            mapping_file=mapping_file,
+            jni_discovery=jni_discovery,
+            native_config=native_protection_config,
+            expected_abis=expected_abis,
+        )
+
+        details_dict = {
+            "jni_methods_discovered": summary.jni_methods_discovered,
+            "static_methods_count": summary.static_methods_count,
+            "dynamic_methods_count": summary.dynamic_methods_count,
+            "jni_bindings_matched": summary.jni_bindings_matched,
+            "static_exports_preserved": summary.static_exports_preserved,
+            "dynamic_registrations_verified": summary.dynamic_registrations_verified,
+            "r8_compatibility_verified": summary.r8_compatibility_verified,
+            "abi_coverage_complete": summary.abi_coverage_complete,
+            "incomplete_coverage": summary.incomplete_coverage,
+            "incomplete_reasons": list(summary.incomplete_reasons),
+            "unsupported_patterns": list(summary.unsupported_patterns),
+            "failures": list(summary.failures),
+            **summary.details,
+        }
+
+        if summary.failures:
+            return ObjectiveCheckResult(
+                check_id="CHK-JNI-01",
+                name="System C4 JNI Binding & R8 Compatibility",
+                category="jni_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="; ".join(summary.failures[:5]),
+                details=details_dict,
+                recommendation=(
+                    "Ensure R8 keep rules preserve JNI classes/methods, static Java_* exports "
+                    "and JNI_OnLoad are exported in .dynsym, and RegisterNatives signatures match DEX."
+                ),
+            )
+
+        if summary.incomplete_coverage:
+            return ObjectiveCheckResult(
+                check_id="CHK-JNI-01",
+                name="System C4 JNI Binding & R8 Compatibility",
+                category="jni_protection",
+                outcome="FAILED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=(
+                    "Incomplete JNI coverage: "
+                    + "; ".join(summary.incomplete_reasons[:4])
+                ),
+                details=details_dict,
+                recommendation="Resolve unsupported or ambiguous JNI registration patterns.",
+            )
+
+        return ObjectiveCheckResult(
+            check_id="CHK-JNI-01",
+            name="System C4 JNI Binding & R8 Compatibility",
+            category="jni_protection",
+            outcome="VERIFIED",
+            status="PASS",
+            what_it_proves=proves,
+            what_it_does_not_prove=does_not_prove,
+            observed_metric=(
+                f"Verified {summary.jni_bindings_matched}/{summary.jni_methods_discovered} JNI binding(s) "
+                f"(static={summary.static_methods_count}, dynamic={summary.dynamic_methods_count}), "
+                f"R8 compatibility preserved, ABI coverage complete ({len(summary.details.get('packaged_abis', []))} ABI(s))."
+            ),
+            details=details_dict,
+        )
+
     def run_all_checks(
         self,
         apk_path: Path,
@@ -2216,6 +2826,11 @@ class VerificationEngine:
         vault_ledger: VaultTransformLedger | None = None,
         transform_expected: bool = False,
         concat_fragments: list[str] | None = None,
+        native_protection_config: Any = None,
+        native_discovery: Any = None,
+        native_ledger: Any = None,
+        native_symbols_out: Path | None = None,
+        jni_discovery: Any = None,
     ) -> VerificationReport:
         """
         Execute configured empirical verification checks and generate a structured audit report.
@@ -2503,6 +3118,61 @@ class VerificationEngine:
                 )
             )
 
+        np_enabled = bool(
+            native_protection_config is not None and native_protection_config.enabled
+        )
+        native_required = bool(
+            np_enabled and native_protection_config.mode in ("compile", "protect")
+        )
+        if "CHK-NAT-01" in enabled_check_ids or np_enabled or native_ledger is not None:
+            checks.append(
+                self.check_nat_01(
+                    resolved_apk if resolved_apk.is_file() else None,
+                    native_protection_config=native_protection_config,
+                    native_discovery=native_discovery,
+                    native_ledger=native_ledger,
+                    native_symbols_out=native_symbols_out,
+                )
+                if verification_enabled
+                else self._build_disabled_check_result(
+                    "CHK-NAT-01",
+                    "System C3 Native Symbol & JNI Verification",
+                    "native_protection",
+                    "native_verification",
+                    verification_enabled,
+                    native_required,
+                )
+            )
+
+        jni_required = bool(
+            native_required
+            and getattr(native_protection_config, "verify_jni_bindings", True)
+        )
+        if "CHK-JNI-01" in enabled_check_ids or np_enabled or jni_discovery is not None:
+            expected_abis_tuple = tuple(
+                getattr(native_ledger, "abis_expected", ())
+                or getattr(native_protection_config, "abis", ())
+                or ()
+            )
+            checks.append(
+                self.check_jni_01(
+                    resolved_apk if resolved_apk.is_file() else None,
+                    native_protection_config=native_protection_config,
+                    jni_discovery=jni_discovery,
+                    mapping_file=mapping_resolved,
+                    expected_abis=expected_abis_tuple,
+                )
+                if verification_enabled
+                else self._build_disabled_check_result(
+                    "CHK-JNI-01",
+                    "System C4 JNI Binding & R8 Compatibility",
+                    "jni_protection",
+                    "jni_verification",
+                    verification_enabled,
+                    jni_required,
+                )
+            )
+
         summary_counts: dict[str, int] = {
             "total_checks": len(checks),
             "passed": sum(1 for c in checks if c.status == "PASS"),
@@ -2529,12 +3199,19 @@ class VerificationEngine:
             mandatory_ids.add("CHK-SIG-01")
         if vault_required:
             mandatory_ids.add("CHK-VLT-01")
+        if native_required:
+            mandatory_ids.add("CHK-NAT-01")
+        if jni_required:
+            mandatory_ids.add("CHK-JNI-01")
 
         mandatory_all_pass = all(
             any(
                 c.check_id == req_id
                 and c.status == "PASS"
-                and (req_id != "CHK-VLT-01" or c.outcome == "VERIFIED")
+                and (
+                    req_id not in ("CHK-VLT-01", "CHK-NAT-01", "CHK-JNI-01")
+                    or c.outcome == "VERIFIED"
+                )
                 for c in checks
             )
             for req_id in mandatory_ids
@@ -2576,6 +3253,9 @@ class VerificationEngine:
             "verification_enabled": verification_enabled,
             "data_protection_enabled": dp_enabled,
             "vault_required": vault_required,
+            "native_protection_enabled": np_enabled,
+            "native_required": native_required,
+            "jni_required": jni_required,
             "mapping_sha256": mapping_sha256,
         }
         if effective_build_id:
@@ -2644,6 +3324,8 @@ def format_report_terminal(report: VerificationReport) -> str:
             f"Build Succeeded            : {'YES' if report.build_succeeded else 'NO'}",
             f"Symbol Renaming (R8)       : {'YES' if report.is_symbol_verified else 'NO'}",
             f"Vault Protection (System B): {report.vault_verification_status}",
+            f"Native Protection (Sys C)  : {report.native_verification_status}",
+            f"JNI Protection (Sys C4)    : {report.jni_verification_status}",
             f"Protection Tier            : {report.protection_tier}",
             f"Protected Release Verified : {'YES' if report.is_verified_protected else 'NO'}",
             f"Android Installation Ready : {report.installation_readiness_status}",
@@ -2671,6 +3353,8 @@ def format_report_markdown(report: VerificationReport) -> str:
         f"- **Build Succeeded**: `{'Yes' if report.build_succeeded else 'No'}`",
         f"- **Symbol Verified (R8)**: `{'Yes' if report.is_symbol_verified else 'No'}`",
         f"- **Vault Protection**: `{report.vault_verification_status}` (`is_vault_protected={report.is_vault_protected}`)",
+        f"- **Native Protection**: `{report.native_verification_status}` (`is_native_verified={report.is_native_verified}`)",
+        f"- **JNI Protection**: `{report.jni_verification_status}` (`is_jni_verified={report.is_jni_verified}`)",
         f"- **Protection Tier**: `{report.protection_tier}`",
         f"- **Verified Protected**: `{'Yes' if report.is_verified_protected else 'No'}`",
         f"- **Installation Ready**: `{report.installation_readiness_status}`",

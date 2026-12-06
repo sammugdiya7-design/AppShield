@@ -550,7 +550,7 @@ def test_native_config_rejects_unknown_keys_bad_abis_duplicates_and_conflicts() 
     assert len(invariants) == 2
 
 
-def test_compile_mode_fails_explicitly_as_unimplemented_in_c1(tmp_path: Path) -> None:
+def test_compile_mode_rejects_invalid_project_safely(tmp_path: Path) -> None:
     cfg = validate_and_parse_config(
         {
             "version": "1.0",
@@ -561,11 +561,10 @@ def test_compile_mode_fails_explicitly_as_unimplemented_in_c1(tmp_path: Path) ->
             "native_protection": {"enabled": True, "mode": "compile"},
         }
     )
+    assert cfg.native_protection.mode == "compile"
     res = AndroidPipelineAdapter().stage_and_protect(cfg)
     assert res.success is False
     assert res.protected_artifact_path is None
-    assert "not implemented" in (res.error_message or "").lower()
-    assert res.metadata.get("error_type") == "UnsupportedNativeCompilation"
 
 
 # ---------------------------------------------------------------------------
@@ -908,7 +907,8 @@ def test_disposable_native_jni_sample_fixture_discovery() -> None:
     assert rep.included_modules == (":app",)
     assert set(rep.abis_discovered) == {"arm64-v8a", "x86_64"}
     assert any(p.name == "native_bridge.cpp" for p in rep.native_sources)
-    assert rep.coverage_status == "partial"
+    assert rep.unresolved_configuration == ()
+    assert rep.coverage_status == "complete"
 
 
 # ---------------------------------------------------------------------------

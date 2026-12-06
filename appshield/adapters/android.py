@@ -774,6 +774,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
         runner: GradleRunner | None = None,
         allow_simulated: bool = False,
         mapping_out: Path | None = None,
+        native_symbols_out: Path | None = None,
         expected_fixture_classes: list[str] | None = None,
         expected_entry_points: list[str] | None = None,
     ) -> ProtectionResult:
@@ -796,24 +797,27 @@ class AndroidPipelineAdapter(PlatformAdapter):
           15. Export protected artifact only when release acceptance conditions are met.
           16. Clean up staging files safely.
         """
-        # 1a. System C1 boundary: native compilation is not implemented yet (planned for C2)
-        if (
-            config.native_protection.enabled
-            and config.native_protection.mode == "compile"
-        ):
-            return ProtectionResult(
-                success=False,
-                protected_artifact_path=None,
-                logs=[
-                    "Native protection requested 'mode: compile', which is not implemented in System C1."
-                ],
-                error_message=(
-                    "Unsupported native protection mode 'compile': System C1 provides offline "
-                    "native discovery, toolchain diagnostics, and ELF inspection only; native "
-                    "compilation and protection are planned for C2+ and not implemented."
-                ),
-                metadata={"error_type": "UnsupportedNativeCompilation"},
+        # 1a. Pre-build native symbols output safety check (when provided)
+        if native_symbols_out is not None:
+            from appshield.native_protection import (
+                NativeProtectionError,
+                validate_native_symbols_out_path,
             )
+
+            try:
+                validate_native_symbols_out_path(
+                    native_symbols_out,
+                    output_dir=config.output.dir,
+                    allow_overwrite=config.output.overwrite_existing,
+                )
+            except NativeProtectionError as exc:
+                return ProtectionResult(
+                    success=False,
+                    protected_artifact_path=None,
+                    logs=[str(exc)],
+                    error_message=str(exc),
+                    metadata={"error_type": "UnsafeNativeSymbolsPath"},
+                )
 
         # 1. Validate project structure and release build configuration
         inspection = self.validate_project(config.input.project_dir)
@@ -1097,16 +1101,79 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         dp_cfg=config.data_protection,
                     )
                     init_script_file.write_text(init_script_text, encoding="utf-8")
-                    extra_gradle_args = [
-                        "--init-script",
-                        str(init_script_file.resolve()),
-                    ]
+                    extra_gradle_args.extend(
+                        [
+                            "--init-script",
+                            str(init_script_file.resolve()),
+                        ]
+                    )
                     extra_gradle_env = {"JAVA_HOME": str(jdk17.java_home)}
                     logs.append(
                         f"Staged System B pre-R8 Vault transformer + AGP ScopedArtifacts "
                         f"init-script (scope={dp_analysis.discovery.expected_instrumentation_scope}, "
                         f"agp_owner={dp_analysis.discovery.agp_ownership_scope})."
                     )
+
+                # 6b. Stage System C3/C4 native symbol visibility & JNI compatibility (if enabled)
+                native_discovery = None
+                native_plan = None
+                native_ledger = None
+                jni_discovery = None
+                native_compile_requested = bool(
+                    config.native_protection.enabled
+                    and config.native_protection.mode in ("compile", "protect")
+                )
+                if config.native_protection.enabled:
+                    from appshield.jni_protection import (
+                        discover_jni_project,
+                        generate_jni_r8_keep_rules,
+                    )
+                    from appshield.native_discovery import discover_native_project
+                    from appshield.native_protection import (
+                        prepare_native_protection_plan,
+                    )
+
+                    native_discovery = discover_native_project(
+                        staging_dir,
+                        native_config=config.native_protection,
+                    )
+                    jni_discovery = discover_jni_project(native_discovery)
+                    logs.append(
+                        f"System C native discovery: included={list(native_discovery.included_modules)}, "
+                        f"excluded={list(native_discovery.excluded_modules)}, "
+                        f"abis={list(native_discovery.abis_discovered)}, "
+                        f"coverage={native_discovery.coverage_status}, "
+                        f"jni_source={len(jni_discovery.source_methods)}, "
+                        f"jni_dynamic={len(jni_discovery.dynamic_registrations)}."
+                    )
+                    if native_compile_requested and native_discovery.included_modules:
+                        jni_keep_path = None
+                        if config.native_protection.preserve_jni_r8_compatibility:
+                            r8_jni_plan = generate_jni_r8_keep_rules(
+                                work_dir=(staging_dir / ".appshield_native").resolve(),
+                                jni_discovery=jni_discovery,
+                            )
+                            jni_keep_path = r8_jni_plan.rules_path
+                            logs.append(
+                                f"Staged System C4 targeted R8 JNI keep rules "
+                                f"({len(r8_jni_plan.preserved_classes)} class(es))."
+                            )
+                        native_plan = prepare_native_protection_plan(
+                            staging_dir=staging_dir,
+                            cfg=config.native_protection,
+                            discovery=native_discovery,
+                            jni_keep_rules_path=jni_keep_path,
+                        )
+                        extra_gradle_args.extend(
+                            [
+                                "--init-script",
+                                str(native_plan.init_script_path.resolve()),
+                            ]
+                        )
+                        logs.append(
+                            f"Staged System C3/C4 native init-script "
+                            f"(c_flags={list(native_plan.c_flags)}, linker_flags={list(native_plan.linker_flags)})."
+                        )
 
                 # 7. Execute Gradle build inside staging sandbox
                 if runner is not None:
@@ -1268,6 +1335,26 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         "was not produced during Gradle build."
                     )
 
+                # 11b. Collect unstripped native symbols & retain private artifacts (if System C3 active)
+                if native_plan is not None:
+                    from appshield.native_protection import (
+                        collect_and_retain_native_symbols,
+                    )
+
+                    native_ledger = collect_and_retain_native_symbols(
+                        plan=native_plan,
+                        cfg=config.native_protection,
+                        build_variant=config.android.build_variant,
+                        output_dir=config.output.dir,
+                        native_symbols_out=native_symbols_out,
+                        allow_overwrite=config.output.overwrite_existing,
+                    )
+                    logs.append(
+                        f"Collected System C3 native symbol telemetry "
+                        f"(unstripped_libs={len(native_ledger.unstripped_hashes)}, "
+                        f"retained={len(native_ledger.retained_symbol_files)})."
+                    )
+
                 engine = VerificationEngine(project_name=config.project_name)
                 if expected_entry_points is not None:
                     entries = expected_entry_points
@@ -1297,6 +1384,11 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     ),
                     vault_ledger=vault_ledger,
                     transform_expected=transform_expected,
+                    native_protection_config=config.native_protection,
+                    native_discovery=native_discovery,
+                    native_ledger=native_ledger,
+                    native_symbols_out=native_symbols_out,
+                    jni_discovery=jni_discovery,
                 )
 
                 # 12. Verify original source tree immutability BEFORE publishing ANY output, mapping, or report
@@ -1375,6 +1467,10 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     "is_symbol_verified": str(verification_report.is_symbol_verified),
                     "is_vault_protected": str(verification_report.is_vault_protected),
                     "vault_verification_status": verification_report.vault_verification_status,
+                    "is_native_verified": str(verification_report.is_native_verified),
+                    "native_verification_status": verification_report.native_verification_status,
+                    "is_jni_verified": str(verification_report.is_jni_verified),
+                    "jni_verification_status": verification_report.jni_verification_status,
                     "protection_tier": verification_report.protection_tier,
                     "verification_status": verification_report.verification_status,
                     "policy_status": policy.status_label,
@@ -1431,6 +1527,10 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         is_verified_protected=True,
                         is_vault_protected=verification_report.is_vault_protected,
                         vault_verification_status=verification_report.vault_verification_status,
+                        is_native_verified=verification_report.is_native_verified,
+                        native_verification_status=verification_report.native_verification_status,
+                        is_jni_verified=verification_report.is_jni_verified,
+                        jni_verification_status=verification_report.jni_verification_status,
                         protection_tier=verification_report.protection_tier,
                     )
 
@@ -1450,6 +1550,10 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     is_verified_protected=False,
                     is_vault_protected=False,
                     vault_verification_status=verification_report.vault_verification_status,
+                    is_native_verified=verification_report.is_native_verified,
+                    native_verification_status=verification_report.native_verification_status,
+                    is_jni_verified=verification_report.is_jni_verified,
+                    jni_verification_status=verification_report.jni_verification_status,
                     protection_tier=verification_report.protection_tier,
                 )
         except (OverwriteError, SourceImmutabilityError):

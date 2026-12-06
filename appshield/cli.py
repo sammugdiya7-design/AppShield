@@ -124,6 +124,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to securely retain the generated R8 mapping.txt file.",
     )
+    protect_parser.add_argument(
+        "--native-symbols-out",
+        type=Path,
+        default=None,
+        help="Private directory path outside dist/ to retain unstripped native .so symbols.",
+    )
 
     # 4. verify
     verify_parser = subparsers.add_parser(
@@ -284,6 +290,7 @@ def cmd_protect(
     allow_production_signing: bool = False,
     allow_network_dependencies: bool = False,
     mapping_out: Path | None = None,
+    native_symbols_out: Path | None = None,
 ) -> int:
     """Handle `appshield protect` command."""
     print("AppShield Protect: Validating configuration and prerequisites...")
@@ -365,6 +372,29 @@ def cmd_protect(
                     "Use '--overwrite' or set 'output.overwrite_existing: true' to permit overwriting."
                 )
             print(f"  - Mapping Out  : {mapping_out_resolved}")
+        if native_symbols_out is not None:
+            sym_out_resolved = native_symbols_out.resolve()
+            out_dir_resolved = config.output.dir.resolve()
+            if sym_out_resolved == out_dir_resolved or sym_out_resolved.is_relative_to(
+                out_dir_resolved
+            ):
+                print(
+                    f"Configuration Error: '--native-symbols-out' ('{sym_out_resolved}') "
+                    f"must not be inside distributable output directory '{out_dir_resolved}'.",
+                    file=sys.stderr,
+                )
+                return 1
+            if (
+                sym_out_resolved.exists()
+                and not config.output.overwrite_existing
+                and (sym_out_resolved.is_file() or any(sym_out_resolved.iterdir()))
+            ):
+                raise OverwriteError(
+                    f"Destination native symbols path already exists: '{sym_out_resolved}'. "
+                    "AppShield will not overwrite existing private symbol artifacts without authorization. "
+                    "Use '--overwrite' or set 'output.overwrite_existing: true'."
+                )
+            print(f"  - Native Syms  : {sym_out_resolved}")
         for report_name in ("audit_report.json", "audit_report.md"):
             rep_path = (config.output.dir / report_name).resolve()
             if rep_path.exists() and not config.output.overwrite_existing:
@@ -396,6 +426,7 @@ def cmd_protect(
         result = adapter.stage_and_protect(
             config=config,
             mapping_out=mapping_out,
+            native_symbols_out=native_symbols_out,
             allow_production_signing=allow_production_signing,
         )
     except OverwriteError as e:
@@ -452,6 +483,12 @@ def cmd_protect(
         )
         print(
             f"  - Vault Protection (System B): {result.verification_report.vault_verification_status}"
+        )
+        print(
+            f"  - Native Protection (Sys C)  : {result.verification_report.native_verification_status}"
+        )
+        print(
+            f"  - JNI Protection (Sys C4)    : {result.verification_report.jni_verification_status}"
         )
         print(
             f"  - Protection Tier            : {result.verification_report.protection_tier}"
@@ -635,6 +672,7 @@ def main(args: list[str] | None = None) -> int:
             allow_production_signing=parsed_args.allow_production_signing,
             allow_network_dependencies=parsed_args.allow_network_dependencies,
             mapping_out=parsed_args.mapping_out,
+            native_symbols_out=parsed_args.native_symbols_out,
         )
     elif parsed_args.command == "verify":
         return cmd_verify(

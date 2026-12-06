@@ -63,9 +63,11 @@ _SPLITS_ABI_INCLUDE_RE = re.compile(
 _QUOTED_STR_RE = re.compile(r"""["']([^"']+)["']""")
 
 _CMAKE_CALL_RE = re.compile(
-    r"""\b(add_library|add_subdirectory|target_sources|target_link_libraries|find_library)\s*\(([^)]*)\)""",
+    r"""\b(add_library|add_subdirectory|target_sources|target_link_libraries|find_library|set)\s*\(([^)]*)\)""",
     re.DOTALL | re.IGNORECASE,
 )
+_CMAKE_SIMPLE_VAR_RE = re.compile(r"""^\$\{([A-Za-z0-9_.-]+)\}$""")
+_CMAKE_ANY_SIMPLE_VAR_RE = re.compile(r"""\$\{([A-Za-z0-9_.-]+)\}""")
 _CMAKE_VAR_OR_GENEX_RE = re.compile(r"""\$\{[^}]+\}|\$ENV\{[^}]+\}|\$<[^>]+>""")
 _CMAKE_DYNAMIC_CONSTRUCT_RE = re.compile(
     r"""\b(file\s*\(\s*GLOB(?:_RECURSE)?|if\s*\(|elseif\s*\(|foreach\s*\(|aux_source_directory\s*\()""",
@@ -244,6 +246,39 @@ def _join_makefile_continuations(text: str) -> list[str]:
     return joined
 
 
+def _expand_cmake_token(
+    tok: str,
+    cmake_vars: dict[str, list[str]],
+) -> list[str] | None:
+    """
+    Deterministically expand a simple `${var}` token using prior `set(...)` or
+    `find_library(...)` bindings. Returns `None` if any variable, `$ENV{...}`,
+    or generator expression cannot be resolved safely.
+    """
+    if not _CMAKE_VAR_OR_GENEX_RE.search(tok):
+        return [tok]
+    exact = _CMAKE_SIMPLE_VAR_RE.match(tok)
+    if exact:
+        bound = cmake_vars.get(exact.group(1))
+        return list(bound) if bound else None
+    if "$ENV{" in tok or "$<" in tok:
+        return None
+    parts: list[str] = []
+    pos = 0
+    for m in _CMAKE_ANY_SIMPLE_VAR_RE.finditer(tok):
+        parts.append(tok[pos : m.start()])
+        bound = cmake_vars.get(m.group(1))
+        if not bound or len(bound) != 1:
+            return None
+        parts.append(bound[0])
+        pos = m.end()
+    parts.append(tok[pos:])
+    expanded = "".join(parts)
+    if _CMAKE_VAR_OR_GENEX_RE.search(expanded):
+        return None
+    return [expanded]
+
+
 def parse_cmake_project(
     cmake_file: Path,
     *,
@@ -277,6 +312,7 @@ def parse_cmake_project(
     linked_libs: list[str] = []
     found_libs: list[str] = []
     unresolved: list[str] = []
+    cmake_vars: dict[str, list[str]] = {}
 
     for dyn_match in _CMAKE_DYNAMIC_CONSTRUCT_RE.finditer(clean_text):
         snippet = dyn_match.group(1).strip()
@@ -321,38 +357,47 @@ def parse_cmake_project(
                     "EXCLUDE_FROM_ALL",
                 ):
                     continue
-                if _CMAKE_VAR_OR_GENEX_RE.search(tok):
+                expanded = _expand_cmake_token(tok, cmake_vars)
+                if expanded is None:
                     unresolved.append(
                         f"{resolved.name}: unresolved add_library source/arg '{tok}'."
                     )
-                elif Path(tok).suffix in NATIVE_SOURCE_EXTENSIONS:
-                    cand = (base_dir / tok).resolve()
-                    if cand not in sources:
-                        sources.append(cand)
+                    continue
+                for exp_tok in expanded:
+                    if Path(exp_tok).suffix in NATIVE_SOURCE_EXTENSIONS:
+                        cand = (base_dir / exp_tok).resolve()
+                        if cand not in sources:
+                            sources.append(cand)
 
         elif cmd == "target_sources":
             for tok in tokens[1:]:
                 if tok.upper() in ("PRIVATE", "PUBLIC", "INTERFACE"):
                     continue
-                if _CMAKE_VAR_OR_GENEX_RE.search(tok):
+                expanded = _expand_cmake_token(tok, cmake_vars)
+                if expanded is None:
                     unresolved.append(
                         f"{resolved.name}: unresolved target_sources entry '{tok}'."
                     )
-                elif Path(tok).suffix in NATIVE_SOURCE_EXTENSIONS:
-                    cand = (base_dir / tok).resolve()
-                    if cand not in sources:
-                        sources.append(cand)
+                    continue
+                for exp_tok in expanded:
+                    if Path(exp_tok).suffix in NATIVE_SOURCE_EXTENSIONS:
+                        cand = (base_dir / exp_tok).resolve()
+                        if cand not in sources:
+                            sources.append(cand)
 
         elif cmd == "target_link_libraries":
             for tok in tokens[1:]:
                 if tok.upper() in ("PRIVATE", "PUBLIC", "INTERFACE"):
                     continue
-                if _CMAKE_VAR_OR_GENEX_RE.search(tok):
+                expanded = _expand_cmake_token(tok, cmake_vars)
+                if expanded is None:
                     unresolved.append(
                         f"{resolved.name}: unresolved target_link_libraries entry '{tok}'."
                     )
-                elif tok not in linked_libs:
-                    linked_libs.append(tok)
+                    continue
+                for exp_tok in expanded:
+                    if exp_tok not in linked_libs:
+                        linked_libs.append(exp_tok)
 
         elif cmd == "find_library":
             lib_arg = tokens[1] if len(tokens) >= 2 else tokens[0]
@@ -360,8 +405,37 @@ def parse_cmake_project(
                 unresolved.append(
                     f"{resolved.name}: unresolved find_library argument '{lib_arg}'."
                 )
-            elif lib_arg not in found_libs:
-                found_libs.append(lib_arg)
+            else:
+                if lib_arg not in found_libs:
+                    found_libs.append(lib_arg)
+                if (
+                    len(tokens) >= 2
+                    and not _CMAKE_VAR_OR_GENEX_RE.search(tokens[0])
+                    and tokens[1].upper()
+                    not in ("NAMES", "PATHS", "HINTS", "REQUIRED", "NO_DEFAULT_PATH")
+                ):
+                    cmake_vars[tokens[0]] = [lib_arg]
+
+        elif cmd == "set":
+            var_name = tokens[0]
+            val_tokens = tokens[1:]
+            if (
+                not _CMAKE_VAR_OR_GENEX_RE.search(var_name)
+                and not var_name.startswith("ENV{")
+                and "CACHE" not in [v.upper() for v in val_tokens]
+                and "PARENT_SCOPE" not in [v.upper() for v in val_tokens]
+                and val_tokens
+            ):
+                resolved_vals: list[str] = []
+                all_ok = True
+                for vt in val_tokens:
+                    exp = _expand_cmake_token(vt, cmake_vars)
+                    if exp is None:
+                        all_ok = False
+                        break
+                    resolved_vals.extend(exp)
+                if all_ok and resolved_vals:
+                    cmake_vars[var_name] = resolved_vals
 
         elif cmd == "add_subdirectory":
             sub_tok = tokens[0]

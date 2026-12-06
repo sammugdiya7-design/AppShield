@@ -74,7 +74,11 @@ CANONICAL_VERIFICATION_CHECKS: tuple[str, ...] = (
     "structural_decompilation_info",
 )
 
-OPTIONAL_VERIFICATION_CHECKS: tuple[str, ...] = ("vault_verification",)
+OPTIONAL_VERIFICATION_CHECKS: tuple[str, ...] = (
+    "vault_verification",
+    "native_verification",
+    "jni_verification",
+)
 
 CHECK_KEY_TO_ID: dict[str, str] = {
     "build_execution": "CHK-BLD-01",
@@ -85,11 +89,14 @@ CHECK_KEY_TO_ID: dict[str, str] = {
     "string_pool_inspection": "CHK-STR-01",
     "structural_decompilation_info": "CHK-CMP-01",
     "vault_verification": "CHK-VLT-01",
+    "native_verification": "CHK-NAT-01",
+    "jni_verification": "CHK-JNI-01",
 }
 
 SUPPORTED_SELECTION_MODES: tuple[str, ...] = ("explicit", "all_app_classes")
 SUPPORTED_CONCAT_MODES: tuple[str, ...] = ("desugar", "exclude", "fail")
-SUPPORTED_NATIVE_MODES: tuple[str, ...] = ("discover", "inspect", "compile")
+SUPPORTED_NATIVE_MODES: tuple[str, ...] = ("discover", "inspect", "compile", "protect")
+NATIVE_EXPORT_SYMBOL_REGEX = re.compile(r"^[A-Za-z_][A-Za-z0-9_*?]*$")
 SUPPORTED_ANDROID_ABIS: tuple[str, ...] = (
     "arm64-v8a",
     "armeabi-v7a",
@@ -510,6 +517,18 @@ ALLOWED_NATIVE_PROTECTION_KEYS: frozenset[str] = frozenset(
         "include_prebuilt_libs",
         "fail_on_partial_coverage",
         "emit_diagnostics",
+        "hide_symbols",
+        "exclude_libs",
+        "use_version_script",
+        "version_script_path",
+        "strip_debug_symbols",
+        "prefix_map",
+        "preserve_jni_exports",
+        "allowed_exports",
+        "disallow_unexpected_exports",
+        "preserve_jni_r8_compatibility",
+        "verify_jni_bindings",
+        "fail_on_unsupported_jni",
     }
 )
 
@@ -517,11 +536,12 @@ ALLOWED_NATIVE_PROTECTION_KEYS: frozenset[str] = frozenset(
 @dataclass
 class NativeProtectionConfig:
     """
-    System C native discovery and future native protection policy configuration.
+    System C native discovery, ELF inspection, and symbol visibility configuration.
 
-    Disabled by default (`enabled: false`). In System C1, only `discover` and
-    `inspect` modes are implemented offline; requesting `compile` fails explicitly
-    as unsupported/not implemented until System C2.
+    Disabled by default (`enabled: false`). `discover` and `inspect` perform
+    offline discovery and ELF checks; `compile` / `protect` applies C3 symbol
+    visibility (`-fvisibility=hidden`, `--exclude-libs,ALL`, `--version-script`,
+    `-ffile-prefix-map`) during staged Gradle release builds.
     """
 
     enabled: bool = False
@@ -532,6 +552,18 @@ class NativeProtectionConfig:
     include_prebuilt_libs: bool = True
     fail_on_partial_coverage: bool = False
     emit_diagnostics: bool = True
+    hide_symbols: bool = True
+    exclude_libs: bool = True
+    use_version_script: bool = True
+    version_script_path: Path | None = None
+    strip_debug_symbols: bool = True
+    prefix_map: bool = True
+    preserve_jni_exports: bool = True
+    allowed_exports: list[str] = field(default_factory=list)
+    disallow_unexpected_exports: bool = True
+    preserve_jni_r8_compatibility: bool = True
+    verify_jni_bindings: bool = True
+    fail_on_unsupported_jni: bool = True
 
 
 def validate_native_protection_invariants(
@@ -550,16 +582,29 @@ def validate_native_protection_invariants(
         errors.append("Duplicate entries in native_protection.include_modules.")
     if len(set(np_cfg.exclude_modules)) != len(np_cfg.exclude_modules):
         errors.append("Duplicate entries in native_protection.exclude_modules.")
+    if len(set(np_cfg.allowed_exports)) != len(np_cfg.allowed_exports):
+        errors.append("Duplicate entries in native_protection.allowed_exports.")
     overlap = sorted(set(np_cfg.include_modules) & set(np_cfg.exclude_modules))
     if overlap:
         errors.append(
-            "Contradictory module selection in native_protection: "
+            "Contradory/contradictory module selection in native_protection: "
             f"{', '.join(overlap)} present in both include_modules and exclude_modules."
+        )
+    if (
+        np_cfg.version_script_path is not None
+        and not np_cfg.version_script_path.is_file()
+    ):
+        errors.append(
+            f"Missing native_protection.version_script_path: '{np_cfg.version_script_path}'."
         )
     return errors
 
 
-def validate_native_protection_config(raw_np: Any) -> NativeProtectionConfig:
+def validate_native_protection_config(
+    raw_np: Any,
+    *,
+    base_dir: Path | None = None,
+) -> NativeProtectionConfig:
     """Validate and parse the optional `native_protection` configuration section."""
     if raw_np is None:
         return NativeProtectionConfig()
@@ -579,6 +624,16 @@ def validate_native_protection_config(raw_np: Any) -> NativeProtectionConfig:
         ("include_prebuilt_libs", True),
         ("fail_on_partial_coverage", False),
         ("emit_diagnostics", True),
+        ("hide_symbols", True),
+        ("exclude_libs", True),
+        ("use_version_script", True),
+        ("strip_debug_symbols", True),
+        ("prefix_map", True),
+        ("preserve_jni_exports", True),
+        ("disallow_unexpected_exports", True),
+        ("preserve_jni_r8_compatibility", True),
+        ("verify_jni_bindings", True),
+        ("fail_on_unsupported_jni", True),
     ):
         raw_bool = raw_np.get(key, default)
         if not isinstance(raw_bool, bool):
@@ -627,6 +682,32 @@ def validate_native_protection_config(raw_np: Any) -> NativeProtectionConfig:
             f"Supported Android ABIs: {supported_abis}."
         )
 
+    allowed_exports = _validate_string_list_field(
+        raw_np.get("allowed_exports"),
+        "native_protection.allowed_exports",
+        pattern=NATIVE_EXPORT_SYMBOL_REGEX,
+        pattern_hint="use valid C/JNI symbol names or wildcards (e.g. 'Java_*')",
+        reject_duplicates=True,
+    )
+
+    raw_vscript = raw_np.get("version_script_path")
+    vscript_path: Path | None = None
+    if raw_vscript is not None:
+        if not isinstance(raw_vscript, str) or not raw_vscript.strip():
+            raise ConfigValidationError(
+                "'native_protection.version_script_path' must be a non-empty file path string."
+            )
+        cand = Path(raw_vscript.strip())
+        vscript_path = (
+            (base_dir / cand).resolve()
+            if (base_dir is not None and not cand.is_absolute())
+            else cand.resolve()
+        )
+        if not vscript_path.is_file():
+            raise ConfigValidationError(
+                f"Missing 'native_protection.version_script_path': '{vscript_path}' does not exist or is not a file."
+            )
+
     return NativeProtectionConfig(
         enabled=bool_values["enabled"],
         mode=raw_mode,
@@ -636,6 +717,15 @@ def validate_native_protection_config(raw_np: Any) -> NativeProtectionConfig:
         include_prebuilt_libs=bool_values["include_prebuilt_libs"],
         fail_on_partial_coverage=bool_values["fail_on_partial_coverage"],
         emit_diagnostics=bool_values["emit_diagnostics"],
+        hide_symbols=bool_values["hide_symbols"],
+        exclude_libs=bool_values["exclude_libs"],
+        use_version_script=bool_values["use_version_script"],
+        version_script_path=vscript_path,
+        strip_debug_symbols=bool_values["strip_debug_symbols"],
+        prefix_map=bool_values["prefix_map"],
+        preserve_jni_exports=bool_values["preserve_jni_exports"],
+        allowed_exports=allowed_exports,
+        disallow_unexpected_exports=bool_values["disallow_unexpected_exports"],
     )
 
 
@@ -816,6 +906,20 @@ class AppShieldConfig:
                 "include_prebuilt_libs": self.native_protection.include_prebuilt_libs,
                 "fail_on_partial_coverage": self.native_protection.fail_on_partial_coverage,
                 "emit_diagnostics": self.native_protection.emit_diagnostics,
+                "hide_symbols": self.native_protection.hide_symbols,
+                "exclude_libs": self.native_protection.exclude_libs,
+                "use_version_script": self.native_protection.use_version_script,
+                "version_script_path": str(self.native_protection.version_script_path)
+                if self.native_protection.version_script_path
+                else None,
+                "strip_debug_symbols": self.native_protection.strip_debug_symbols,
+                "prefix_map": self.native_protection.prefix_map,
+                "preserve_jni_exports": self.native_protection.preserve_jni_exports,
+                "allowed_exports": self.native_protection.allowed_exports,
+                "disallow_unexpected_exports": self.native_protection.disallow_unexpected_exports,
+                "preserve_jni_r8_compatibility": self.native_protection.preserve_jni_r8_compatibility,
+                "verify_jni_bindings": self.native_protection.verify_jni_bindings,
+                "fail_on_unsupported_jni": self.native_protection.fail_on_unsupported_jni,
             },
         }
 
@@ -1105,7 +1209,8 @@ def validate_and_parse_config(
 
     # 7. System C Native Protection configuration (optional, disabled by default)
     native_protection_config = validate_native_protection_config(
-        raw_data.get("native_protection")
+        raw_data.get("native_protection"),
+        base_dir=base_dir,
     )
 
     return AppShieldConfig(

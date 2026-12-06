@@ -16,4 +16,13 @@ public final class NativeBridge {
 
     /** Dynamically bound JNI entry point registered in `JNI_OnLoad`. */
     public static native int nativeCheck(int value);
+
+    /** Overloaded static JNI entry point (int). */
+    public static native int nativeMix(int a);
+
+    /** Overloaded static JNI entry point (int, String). */
+    public static native String nativeMix(int a, String tag);
+
+    /** Static JNI entry point with escaped underscore characters (`_1`). */
+    public static native String native_echo_v1(String msg);
 }

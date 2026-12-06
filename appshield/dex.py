@@ -7,6 +7,7 @@ Treats all input binary data as untrusted with strict offset and size bounds val
 
 from __future__ import annotations
 
+import re
 import struct
 import zipfile
 from dataclasses import dataclass, field
@@ -1093,3 +1094,164 @@ def create_synthetic_dex(
     out.extend(string_data_bytes)
 
     return bytes(out)
+
+
+ACC_NATIVE = 0x0100
+
+
+@dataclass(frozen=True)
+class DexNativeMethod:
+    """Detailed `ACC_NATIVE` method entry extracted from a DEX file."""
+
+    class_name: str
+    method_name: str
+    descriptor: str
+    access_flags: int
+
+
+def _parse_dex_proto_descriptors(
+    data: bytes, header: DexHeader, type_descs: list[str]
+) -> list[str]:
+    """Decode `proto_ids` into JVM method descriptors such as `(ILjava/lang/String;)I`."""
+    data_len = len(data)
+    p_off = header.proto_ids_off
+    if p_off + header.proto_ids_size * 12 > data_len:
+        raise DexParseError("proto_ids table out of bounds")
+
+    protos: list[str] = []
+    for i in range(header.proto_ids_size):
+        _shorty_idx, ret_type_idx, params_off = struct.unpack_from(
+            "<III", data, p_off + i * 12
+        )
+        if ret_type_idx >= len(type_descs):
+            raise DexParseError(f"Invalid proto return_type_idx {ret_type_idx}")
+        ret_desc = type_descs[ret_type_idx]
+        param_descs: list[str] = []
+        if params_off != 0:
+            if params_off + 4 > data_len:
+                raise DexParseError(f"Invalid proto parameters_off {params_off}")
+            (param_count,) = struct.unpack_from("<I", data, params_off)
+            if params_off + 4 + param_count * 2 > data_len:
+                raise DexParseError("proto type_list out of bounds")
+            for j in range(param_count):
+                (t_idx,) = struct.unpack_from("<H", data, params_off + 4 + j * 2)
+                if t_idx >= len(type_descs):
+                    raise DexParseError(f"Invalid proto param type_idx {t_idx}")
+                param_descs.append(type_descs[t_idx])
+        protos.append(f"({''.join(param_descs)}){ret_desc}")
+    return protos
+
+
+def extract_dex_native_method_details(data: bytes) -> list[DexNativeMethod]:
+    """
+    Extract detailed `DexNativeMethod` records (`class_name`, `method_name`, JVM `descriptor`,
+    `access_flags`) for every `ACC_NATIVE` (0x0100) method in a DEX file.
+    """
+    header = parse_dex_header(data)
+    strings = extract_dex_strings(data, header)
+    data_len = len(data)
+
+    type_off = header.type_ids_off
+    if type_off + header.type_ids_size * 4 > data_len:
+        raise DexParseError("type_ids table out of bounds")
+    type_descs: list[str] = []
+    for i in range(header.type_ids_size):
+        (s_idx,) = struct.unpack_from("<I", data, type_off + i * 4)
+        if s_idx >= len(strings):
+            raise DexParseError(f"Invalid type_id string index {s_idx}")
+        type_descs.append(strings[s_idx])
+
+    proto_descs = _parse_dex_proto_descriptors(data, header, type_descs)
+
+    m_off = header.method_ids_off
+    if m_off + header.method_ids_size * 8 > data_len:
+        raise DexParseError("method_ids table out of bounds")
+    method_meta: list[tuple[str, str]] = []
+    for m_idx in range(header.method_ids_size):
+        _cls_idx, proto_idx, name_idx = struct.unpack_from(
+            "<HHI", data, m_off + m_idx * 8
+        )
+        if name_idx >= len(strings):
+            raise DexParseError(f"Invalid method_id name index {name_idx}")
+        if proto_idx >= len(proto_descs):
+            raise DexParseError(f"Invalid method_id proto index {proto_idx}")
+        method_meta.append((strings[name_idx], proto_descs[proto_idx]))
+
+    c_off = header.class_defs_off
+    if c_off + header.class_defs_size * 32 > data_len:
+        raise DexParseError("class_defs table out of bounds")
+
+    native_methods: list[DexNativeMethod] = []
+    for i in range(header.class_defs_size):
+        fields = struct.unpack_from("<IIIIIIII", data, c_off + i * 32)
+        cls_idx = fields[0]
+        class_data_off = fields[6]
+        if (
+            class_data_off == 0
+            or class_data_off >= data_len
+            or cls_idx >= len(type_descs)
+        ):
+            continue
+        cls_name = descriptor_to_class(type_descs[cls_idx])
+        pos = class_data_off
+        static_fields_sz, pos = read_uleb128(data, pos)
+        inst_fields_sz, pos = read_uleb128(data, pos)
+        direct_methods_sz, pos = read_uleb128(data, pos)
+        virtual_methods_sz, pos = read_uleb128(data, pos)
+
+        for _ in range(static_fields_sz + inst_fields_sz):
+            _, pos = read_uleb128(data, pos)
+            _, pos = read_uleb128(data, pos)
+
+        for method_count in (direct_methods_sz, virtual_methods_sz):
+            method_idx = 0
+            for _ in range(method_count):
+                diff, pos = read_uleb128(data, pos)
+                access_flags, pos = read_uleb128(data, pos)
+                _code_off, pos = read_uleb128(data, pos)
+                method_idx += diff
+                if (access_flags & ACC_NATIVE) != 0 and method_idx < len(method_meta):
+                    m_name, m_desc = method_meta[method_idx]
+                    native_methods.append(
+                        DexNativeMethod(
+                            class_name=cls_name,
+                            method_name=m_name,
+                            descriptor=m_desc,
+                            access_flags=access_flags,
+                        )
+                    )
+
+    return native_methods
+
+
+def extract_dex_native_methods(data: bytes) -> list[tuple[str, str]]:
+    """
+    Extract `(class_name, method_name)` pairs for every `ACC_NATIVE` (0x0100)
+    encoded method in a DEX file's `class_defs` / `class_data_item` tables.
+    """
+    return [
+        (m.class_name, m.method_name) for m in extract_dex_native_method_details(data)
+    ]
+
+
+def extract_apk_native_method_details(apk_path: Path) -> list[DexNativeMethod]:
+    """Extract all detailed `DexNativeMethod` declarations across `classes*.dex`."""
+    resolved = apk_path.resolve()
+    if not resolved.is_file():
+        raise DexParseError(f"APK file not found: '{resolved}'.")
+    results: list[DexNativeMethod] = []
+    with zipfile.ZipFile(resolved, "r") as zf:
+        dex_names = sorted(
+            n for n in zf.namelist() if re.fullmatch(r"classes\d*\.dex", n)
+        )
+        for dex_name in dex_names:
+            results.extend(extract_dex_native_method_details(zf.read(dex_name)))
+    return results
+
+
+def extract_apk_native_methods(apk_path: Path) -> list[tuple[str, str]]:
+    """Extract all `(class_name, method_name)` `ACC_NATIVE` declarations across `classes*.dex`."""
+    return [
+        (m.class_name, m.method_name)
+        for m in extract_apk_native_method_details(apk_path)
+    ]

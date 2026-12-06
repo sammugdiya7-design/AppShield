@@ -76,6 +76,10 @@ class ProtectionResult:
     is_verified_protected: bool = False
     is_vault_protected: bool = False
     vault_verification_status: str = "DISABLED"
+    is_native_verified: bool = False
+    native_verification_status: str = "DISABLED"
+    is_jni_verified: bool = False
+    jni_verification_status: str = "DISABLED"
     protection_tier: str = "UNVERIFIED"
 
 
