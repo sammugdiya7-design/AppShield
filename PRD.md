@@ -5,7 +5,7 @@
 **Version**: 1.0-draft  
 **Status**: Living Product Requirements Document  
 **Platform Scope**: Android First (iOS and Windows Deferred)  
-**Last Updated**: 2026-11-13  
+**Last Updated**: 2026-12-14  
 **Repository**: [https://github.com/sammugdiya7-design/AppShield](https://github.com/sammugdiya7-design/AppShield)  
 **Related Documents**: [MEMORY.md](file:///C:/Users/Lappy%20House/.gemini/antigravity-ide/scratch/appshield/MEMORY.md), [ARCHITECTURE.md](file:///C:/Users/Lappy%20House/.gemini/antigravity-ide/scratch/appshield/ARCHITECTURE.md), [.planning/ROADMAP.md](file:///C:/Users/Lappy%20House/.gemini/antigravity-ide/scratch/appshield/.planning/ROADMAP.md), [.planning/STATE.md](file:///C:/Users/Lappy%20House/.gemini/antigravity-ide/scratch/appshield/.planning/STATE.md)
 
@@ -472,22 +472,22 @@ AppShield enforces a precise local-first operational and network policy:
 |   [Active]   Multi-project validation across Groovy and Kotlin DSL projects     |
 |                                                                                 |
 | MILESTONE 2: ADVANCED CODE & STRING PROTECTION                                  |
-|   [Active]   System B String Vault Parts 1 & 2 + Closure Audit CONDITIONALLY VERIFIED (AES-256-GCM/ASM + live offline Gradle/AGP/R8 multi-module builds, strict Vault vs R8 status separation, module exclusion boundaries & Android 37 ART `AEADBadTagException` tamper proof; physical ARM64 & offline Kotlin `.kt` plugin compilation untested; numeric constants, asset vaulting & control-flow planned) |
+|   [Active]   System B String Vault Parts 1 & 2 + Closure Audit CONDITIONALLY VERIFIED (AES-256-GCM/ASM + live offline Gradle/AGP/R8 multi-module builds & Android 37 ART `AEADBadTagException` tamper proof; combined A–E APK validation, physical ARM64, offline Kotlin `.kt` compilation, numeric constants, asset vaulting & control-flow pending) |
 |                                                                                 |
 | MILESTONE 3: NATIVE HARDENING & ASSET SHIELD                                    |
-|   [Active]   System C0–C4 implemented & verified within scope (`native_toolchain.py`, `native_discovery.py`, `elf.py`, `native_protection.py`, `jni_protection.py`, `--native-symbols-out`, `CHK-NAT-01`, `CHK-JNI-01`, real NDK r30 `30.0.16248370` + CMake `3.22.1` dual-ABI builds & `Pixel_7` `x86_64` JNI runtime across static, dynamic `RegisterNatives`, overloaded, and escaped methods; physical ARM64 runtime, 16 KB full compliance, C5–C6 & encrypted asset storage pending) |
+|   [Active]   System C0–C6 implemented & verified within scope (`native_toolchain.py`, `native_discovery.py`, `elf.py`, `native_protection.py`, `jni_protection.py`, `native_page_size.py`, `native_integrity.py`, `CHK-NAT-01`, `CHK-JNI-01`, `CHK-NAT-16K` static/RELRO/ZIP 16 KB verified with `zipalign -P 16`, `CHK-NAT-INT` manifest + tamper detection, real NDK r30 dual-ABI builds & `Pixel_7` `x86_64` JNI runtime; 16 KB runtime NOT VERIFIED without `ps16k` image, physical ARM64 runtime & encrypted asset storage pending) |
 |                                                                                 |
 | MILESTONE 4: RUNTIME DEFENSE & INTEGRITY MONITORING                             |
-|   [Planned]  Anti-debug, anti-Frida/hooking, in-memory DEX integrity checks     |
+|   [Active]   System D implemented & emulator-verified within scope (`appshield/runtime_defense.py`, `RuntimeDefenseConfig`, `CHK-RTD-01`, `libappshield_rtd.so`, `AppShieldRuntimeInitProvider`, `RTD-SIG-01`/`RTD-NAT-01`/`RTD-DBG-01`/`RTD-INS-01` + System G `ZipFile` `.so` scan; verified on `Pixel_7` `x86_64` API 37; live Frida hooking & physical ARM64 runtime NOT VERIFIED) |
 |                                                                                 |
 | MILESTONE 5: ANTI-PIRACY & SERVER-SIDE TRUST                                    |
-|   [Planned]  Signature pinning, repackaging detection, backend auth schemas    |
+|   [Active]   System E client-side ECDSA P-256 licensing & anti-repackaging verified (`appshield/licensing.py`, `CHK-LIC-01`, `CHK-AUTH-01`, `RTD-LIC-01` on `Pixel_7`); server-side attestation & Google Play Integrity NOT IMPLEMENTED (`FND-SYS-E-01` HIGH remains open for client-only builds) |
 |                                                                                 |
 | MILESTONE 6: SECURITY VERIFICATION & ATTACK LABORATORY                          |
-|   [Planned]  Automated decompiler benchmarks (JADX audit), bypass test suite    |
+|   [Complete] System F Independent Adversarial Security & Bypass Lab (`appshield/attack_lab.py`, `docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md`; 18 scenarios evaluated -> 6 ATTACK_BLOCKED, 7 ATTACK_DETECTED, 2 ATTACK_SUCCESSFUL proving FND-SYS-E-01 HIGH public-key replacement bypass, 3 UNSUPPORTED for absent frida/jadx/ps16k -> Verdict: SECURITY VALIDATION PASSED WITH CONDITIONS) |
 |                                                                                 |
 | MILESTONE 7: STABLE ANDROID RELEASE (v1.0)                                      |
-|   [Planned]  Public PyPI distribution, binary packages, developer documentation |
+|   [Active]   System G/H `0.1.0` Release Candidate prepared (`READY WITH DOCUMENTED OWNER ACTIONS`; `README.md`, `SECURITY.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `release/0.1.0/`). Production `v1.0` is NOT READY pending server attestation (`FND-SYS-E-01`), combined A–E validation, offline `.kt`, ARM64, 16 KB runtime & PyPI publication. |
 |                                                                                 |
 +---------------------------------------------------------------------------------+
 ```

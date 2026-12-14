@@ -80,6 +80,14 @@ class ProtectionResult:
     native_verification_status: str = "DISABLED"
     is_jni_verified: bool = False
     jni_verification_status: str = "DISABLED"
+    page_size_16k_status: str = "DISABLED"
+    is_native_integrity_verified: bool = False
+    native_integrity_status: str = "DISABLED"
+    is_runtime_defense_verified: bool = False
+    runtime_defense_status: str = "DISABLED"
+    is_licensing_verified: bool = False
+    is_authenticity_verified: bool = False
+    licensing_status: str = "DISABLED"
     protection_tier: str = "UNVERIFIED"
 
 

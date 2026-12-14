@@ -1,275 +1,131 @@
 # AppShield
 
-A lightweight, local-only application code-protection CLI for developers targeting Android (with iOS and Windows support planned in future milestones).
+**Version `0.1.0` — Release Candidate / Controlled Release Readiness**
 
-AppShield automates application hardening workflows by orchestrating existing, trusted protection engines within isolated staging workspaces while rigorously preserving original source trees, verifying binary protection outcomes, and guaranteeing zero remote telemetry or credential leakage.
-
----
-
-## Platform Support Matrix
-
-| Platform | Target Projects / Binaries | Implementation Status | Validation Level |
-|---|---|---|---|
-| **Android (v1)** | Android Gradle Projects (`gradlew` + AGP + R8) | **Implemented & Functional** | **Empirically Validated** (Release build, DEX renaming, Signing, API 37 Runtime Launch) |
-| **iOS** | Xcode Projects / Mach-O Binaries | *Future Platform Support (Planned)* | Not implemented; non-Android targets are safely rejected |
-| **Windows** | .NET Assemblies / PE Binaries | *Future Platform Support (Planned)* | Not implemented; non-Android targets are safely rejected |
+AppShield is a local-first, offline-by-default Android application hardening, inspection, and verification CLI written in Python. It orchestrates R8 code obfuscation, AES-256-GCM bytecode string vaulting, Android NDK/CMake native symbol control, JNI compatibility checks, 16 KB ELF/ZIP alignment verification, runtime integrity monitoring, and ECDSA P-256 offline licensing inside isolated staging workspaces—without telemetry or automatic external uploads.
 
 > [!NOTE]
-> **Android Only in v1**: AppShield currently implements the Android protection pipeline exclusively. Adapters for iOS and Windows represent future roadmap milestones and are not yet functional. Any configuration specifying an unsupported platform is rejected at configuration validation time.
+> **Android Only in `0.1.0`**: AppShield targets **Android Gradle projects** (`assemble*Release*` APK builds). iOS and Windows targets are planned roadmap items and are rejected during configuration validation.
 
 ---
 
-## Core Architectural Invariants
+## Capabilities (Implemented & Verified Scope)
 
-* **100% Local & Offline**: Zero network telemetry, analytics, or remote signing servers. Builds execute locally and offline by default.
-* **Source Preservation & Immutability**: Original application source code, sensitive keys (`*.jks`), environment files (`.env`), and configuration files are treated as strictly read-only and verified bit-for-bit identical via pre- and post-run cryptographic SHA-256 manifests.
-* **Ephemeral Workspace Staging**: Build transformations and rule injections take place exclusively in isolated temporary directories (`tempfile.gettempdir() / "appshield_staging" / build_<uuid>`) with strict exclusions for credentials and version control files.
-* **Objective Verification**: Generates empirical evidence reports (`audit_report.json` and `audit_report.md`) based on objective bytecode inspection, symbol renaming ratios, and decompiler audits, explicitly banning opaque composite "resistance scores".
-* **Credential Masking**: Passwords are read strictly via environment variable names; never passed as plaintext CLI arguments, printed in reports, or stored on disk.
-* **Simulation Barrier**: Simulated or mocked test runners are strictly blocked from exporting artifacts to production release directories.
+AppShield strictly separates **protection** (build-time transformation), **detection** (runtime signals), **inspection** (static ELF/DEX/APK analysis), and **verification** (objective pass/fail checks).
 
----
-
-## Supported Workflows & Target Toolchains
-
-### Android v1 Pipeline
-- **Supported Project Type**: Android Gradle Projects (`gradlew` + Android Gradle Plugin, Groovy or Kotlin DSL, single- or multi-module) configured with release minification (`minifyEnabled true` / `isMinifyEnabled = true`) and ProGuard/R8 rules.
-- **APK Tasks Only in v1**: Configures and builds release APK tasks (e.g., `assembleRelease`, `assembleProdRelease`). Android App Bundle (`bundle*` / `.aab`) and `debug` tasks are rejected early during validation.
-- **Unsupported in v1 MVP**: Standalone precompiled APKs without source Gradle project context are explicitly rejected. Standalone R8 on arbitrary APKs lacks platform dependency jars, compilation classpath, and resource ID tables, leading to runtime failures.
-
-### Tested Toolchain Versions (Android v1)
-- **Java Runtime**: OpenJDK 17 LTS (tested: Eclipse Temurin JDK `17.0.21+9`).
-- **Gradle**: Gradle 8.2 or newer (tested: Gradle `8.2`).
-- **Android Gradle Plugin (AGP)**: AGP 8.2.0 to 8.2.2+ (tested: AGP `8.2.2`).
-- **Android SDK Platform**: API Level 34 (tested: `platforms;android-34`).
-- **Android SDK Build-Tools**: 34.0.0 or newer (tested: `build-tools;34.0.0`, including `zipalign` and `apksigner`).
-- **Google R8**: Tested and verified with R8 compiler version `8.2.47`.
+| Layer | Capability | Type | Verified Scope |
+|---|---|---|---|
+| **System A** | R8 obfuscation orchestration, isolated staging sandbox, source SHA-256 immutability, dual-evidence `CHK-SYM-01`, `CHK-APK-01`, `CHK-SIG-01`, `CHK-ALN-01` | Protection & Verification | Offline Gradle 8.2 / AGP 8.2.2 / R8 8.2.47 APK builds |
+| **System B** | Pre-R8 OW2 ASM 9.2 bytecode transformation & AES-256-GCM String Vault (`CHK-VLT-01`) | Protection & Verification | Java & multi-module `:app`+`:core_lib`+`:shared_jvm` builds; live Android 37 ART `AEADBadTagException` tamper proof |
+| **System C1–C2** | Offline NDK/CMake/Ninja/LLVM diagnostics (`doctor`), multi-module native discovery, pure-Python ELF32/ELF64 inspection | Inspection | NDK r30 (`30.0.16248370`), CMake `3.22.1`, `llvm-readelf`/`llvm-nm` parity |
+| **System C3–C4** | `-fvisibility=hidden`, `--exclude-libs,ALL`, `--version-script`, `-ffile-prefix-map`, `--native-symbols-out`, R8 JNI keep rules (`CHK-NAT-01`, `CHK-JNI-01`) | Protection & Verification | Dual-ABI (`arm64-v8a`, `x86_64`) builds & `Pixel_7` `x86_64` JNI runtime |
+| **System C5–C6** | 16 KB `PT_LOAD` / `PT_GNU_RELRO` / `zipalign -P 16` verification (`CHK-NAT-16K`) and SHA-256/Build-ID integrity manifest (`CHK-NAT-INT`) | Inspection & Verification | Dual-ABI static/ZIP 16 KB alignment & APK tamper detection |
+| **System D** | Auto-initialized `AppShieldRuntimeInitProvider`, `libappshield_rtd.so` (`dl_iterate_phdr`, `TracerPid`, thread/env scan), `RTD-SIG-01`/`RTD-NAT-01`/`RTD-DBG-01`/`RTD-INS-01` (`CHK-RTD-01`) | Detection & Verification | Live `Pixel_7` `x86_64` startup, re-signed APK detection, & unloaded injected `.so` detection |
+| **System E** | Offline ECDSA P-256 (`SHA256withECDSA`) license keygen/sign/verify (`appshield license`), `AppShieldLicenseVerifier`, `CHK-LIC-01`, `CHK-AUTH-01` | Protection & Verification | Offline keygen/sign/verify + `Pixel_7` `VALID`/`INVALID_SIGNATURE`/`EXPIRED`/`MISSING`/`CERT_MISMATCH` |
+| **System F** | Independent adversarial attack lab (`appshield/attack_lab.py`) using external `llvm-readelf`, `llvm-nm`, `dexdump`, `apksigner`, `zipalign` | Adversarial Testing | 18 scenarios evaluated; confirmed `FND-SYS-E-01` (`HIGH`) client-only bypass |
 
 ---
 
-## Installation
+## Installation (Windows Verified)
 
-### Using `uv` (Recommended)
-```bash
-# Clone the repository
-git clone https://github.com/sammugdiya7-design/AppShield.git
-cd AppShield
+**Requirements**:
+- Python `>=3.10` (tested on Python `3.14.5`)
+- Single runtime dependency: `pyyaml>=6.0`
+- For Android builds: OpenJDK 17 (`JAVA_HOME`), Android SDK (`ANDROID_HOME`, Platform 34, Build-Tools `34.0.0`/`36.0.0`), Gradle `8.2+`, and (for native C/C++) Android NDK (`30.0.16248370`) + CMake (`3.22.1`).
 
-# Install in editable mode
-uv pip install -e .
+### Install from Wheel (Online or Offline)
 
-# Or install with development dependencies
-uv pip install -e ".[dev]"
+```powershell
+# 1. Create and activate an isolated virtual environment
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# 2. Install the built wheel (offline)
+pip install --no-index --find-links .\dist appshield-0.1.0-py3-none-any.whl
 ```
 
-### Using `pip`
-```bash
-# Install in editable mode
-pip install -e .
+### Install from Source (Editable)
 
-# Or install with development dependencies
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e .
+# With development/test tools:
 pip install -e ".[dev]"
 ```
 
 ---
 
-## CLI Usage & Commands
+## Quick Start
 
-### 1. `appshield info`
-Display version, architecture principles, and platform support status:
 ```bash
+# Check installed version and architecture summary
+appshield --version
 appshield info
-```
 
-### 2. `appshield doctor`
-Inspect local host environment prerequisites (Java, `javac`, `JAVA_HOME`, `ANDROID_HOME`, Gradle, `zipalign`, `apksigner`) and inspect the local Gradle offline dependency cache (AGP & R8, read-only with zero network calls):
-```bash
-# Inspect host toolchain and local offline Gradle cache status
-appshield doctor
-
-# Inspect with a specific Android Gradle project directory to validate wrapper, AGP version, and R8 config
+# Inspect local Java, Android SDK, Gradle offline cache, and NDK/LLVM tools
 appshield doctor --project-dir tests/fixtures/sample_android_gradle_project
-```
-> On a fresh environment where AGP/R8 artifacts are not yet cached in `~/.gradle/caches`, `appshield doctor` explains how to pass `--allow-network-dependencies` on the first `appshield protect` run. No local build history cache is stored; build validation executes live during `appshield protect`.
 
-### 3. `appshield protect`
-Stage, harden, build, and verify a supported Android Gradle project:
-```bash
-# Standard offline protection build
-appshield protect -c tests/fixtures/sample_android_gradle_project/appshield.yaml --output-dir dist/protected
+# View CLI help for protection and verification
+appshield protect --help
+appshield verify --help
 
-# Retain R8 mapping privately outside the repository
-appshield protect -c tests/fixtures/sample_android_gradle_project/appshield.yaml \
-  --output-dir dist/protected \
-  --mapping-out "$HOME/.appshield/mappings/my_app/mapping.txt"
+# Generate an offline ECDSA P-256 license keypair, sign a license, and verify it
+appshield license keygen --private-out lic_priv.b64 --public-out lic_pub.b64
+appshield license sign --private-key lic_priv.b64 --public-key lic_pub.b64 \
+  --package-name com.example.app --cert-sha256 <64-char-hex-sha256> \
+  --out appshield_license.json
+appshield license verify --license appshield_license.json --public-key lic_pub.b64 \
+  --package-name com.example.app --cert-sha256 <64-char-hex-sha256>
 
-# Initial dependency warm-up / online build (requires explicit opt-in)
-appshield protect -c tests/fixtures/sample_android_gradle_project/appshield.yaml \
-  --output-dir dist/protected \
-  --allow-network-dependencies
+# Protect and verify a release APK offline
+appshield protect -c appshield.yaml --output-dir dist/protected --mapping-out mapping.txt
+appshield verify dist/protected/sample-release-protected.apk -c appshield.yaml -m mapping.txt
 ```
 
-#### Key `protect` Flags:
-- `-c, --config <path>`: Path to YAML or JSON configuration file (required).
-- `-o, --output-dir <dir>`: Target directory for the protected APK (defaults to `dist/protected`).
-- `--mapping-out <path>`: Designated private path to save the R8 `mapping.txt` file outside the repository.
-- `--allow-network-dependencies`: Explicitly authorize network access during the build to download and cache missing Gradle dependencies. Subsequent builds run offline.
-- `--allow-production-signing`: Explicitly confirm production release signing (blocked by default to prevent accidental signing).
-- `--overwrite`: Authorize overwriting existing destination files.
-
-### 4. `appshield verify`
-Empirically audit a protected APK artifact using objective static checks:
-```bash
-# Inspect artifact and verify DEX structure and zip alignment
-appshield verify dist/protected/sample_android_gradle_project-release-protected.apk
-
-# Verify with configuration and R8 mapping file for dual-evidence symbol verification
-appshield verify dist/protected/sample_android_gradle_project-release-protected.apk \
-  -c tests/fixtures/sample_android_gradle_project/appshield.yaml \
-  -m "$HOME/.appshield/mappings/my_app/mapping.txt" \
-  -o dist/protected/audit_report.json
-```
-
-#### Key `verify` Flags & Exit Semantics:
-- `-c, --config <path>`: Optional path to project configuration file.
-- `-m, --mapping-file <path>`: Optional path to R8 obfuscation mapping file for symbol renaming verification.
-- `-o, --output <path>`: Optional path to export JSON verification report.
-- `--overwrite`: Authorize overwriting existing output report file.
-- **Exit Behavior**: Unreadable/missing artifacts or mapping files raise `Operational Error` (exit `1`). Reports with failed or `SKIPPED` mandatory checks (`CHK-APK-01`, `CHK-SYM-01`, `CHK-ALN-01`, plus `CHK-SIG-01` when signing is enabled, or `verification.enabled: false`) exit `1` as `REJECTED`. Standalone `verify` with passing mandatory static checks (where `CHK-BLD-01` has no live build session and optional/unsigned checks are skipped) exits `0` as `STATIC CHECKS PASSED` while keeping `is_verified_protected: False`.
+See [docs/EXAMPLES.md](docs/EXAMPLES.md) for a complete end-to-end walkthrough and sample `appshield.yaml`.
 
 ---
 
-## Configuration (`appshield.yaml`)
+## Android Compatibility
 
-```yaml
-version: "1.0"
-project_name: "sample_android_gradle_project"
-platform: "android"
-
-input:
-  project_dir: "."
-  verify_source_immutability: true
-  exclude_patterns:
-    - ".git/**"
-    - "build/**"
-    - ".gradle/**"
-    - "**/*.jks"
-    - "local.properties"
-    - "**/*.env*"
-    - "**/google-services.json"
-
-output:
-  dir: "dist/protected"
-  overwrite_existing: false
-
-android:
-  project_type: "gradle"
-  build_variant: "release"
-  gradle_task: "assembleRelease"
-  r8_rules_file: "app/proguard-rules.pro"
-  signing:
-    enabled: false
-    is_production: false
-    keystore_path: null
-    key_alias: null
-    keystore_password_env: null
-    key_password_env: null
-
-verification:
-  enabled: true
-  fail_on_check_failure: true
-  checks:
-    - "build_execution"
-    - "apk_structure"
-    - "symbol_renaming_ratio"
-    - "signature_integrity"
-    - "package_alignment"
-    - "string_pool_inspection"
-    - "structural_decompilation_info"
-```
-
-#### Configuration Safety & Verification Notes
-- **APK Task & Variant Guard**: `gradle_task` must target a release APK task (`assemble*Release*`); `bundle*`/`.aab`, `debug`, `androidTest`/`unitTest`, bare `assemble`, and test variant tasks are rejected during configuration validation.
-- **No-Obfuscation Safeguard**: ProGuard/R8 rule files containing active `-dontobfuscate` directives are rejected early during validation and rule staging.
-- **Pre-Build Signing Guard**: When `signing.enabled: true`, `keystore_path` (existing file), `key_alias`, password env vars (`keystore_password_env`), and `--allow-production-signing` (when `is_production: true`) are validated before Gradle execution starts.
-- **Verification Enforcement & `fail_on_check_failure` Contract**: `verification.enabled` and canonical `checks` are enforced consistently by `protect` and `verify`. Mandatory core checks (`build_execution`, `apk_structure`, `symbol_renaming_ratio`, `package_alignment`, plus `signature_integrity` when signing is enabled) can NEVER be bypassed: `fail_on_check_failure: false` permits exit `0` (`UNVERIFIED`) ONLY for non-mandatory check failures once all mandatory checks pass, and unverified APKs are NEVER exported as protected.
+- **Supported**: Android Gradle Projects (`gradlew` or system `gradle` `8.2+`) with AGP `8.2.2`, `minifyEnabled true`, and release APK tasks (`assembleRelease`). Verified across single-module Java, multi-module `:app`+`:core_lib`+`:shared_jvm`, Groovy DSL, Kotlin DSL (Java sources), and dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake projects.
+- **Explicit Exclusions**: `exclude_modules` and `exclude_packages` preserve third-party and excluded module ownership.
+- **Unsupported / Unverified**:
+  - Android App Bundles (`bundle*` / `.aab`), `debug` tasks, and standalone precompiled APKs without Gradle source context.
+  - Combined single-APK validation with all Systems A–E enabled simultaneously (System B Vault and Systems C–G were live-verified in separate builds).
+  - Offline Gradle compilation of `.kt` Kotlin application sources when `org.jetbrains.kotlin:kotlin-gradle-plugin` is absent from the local Gradle cache.
+  - Physical ARM64 hardware runtime and genuine 16 KB guest kernel (`ps16k`) runtime execution.
 
 ---
 
-## Signing Behavior & Output Artifacts
+## Security Limitations & Threat Model
 
-- **Output Location**: Hardened outputs are written to the designated output folder (`dist/protected/<project>-<variant>-protected.apk`).
-- **Unsigned by Default**: When `signing.enabled: false`, AppShield produces a 4-byte ZIP-aligned, unsigned release APK.
-- **Honest Status Separation**: Verification reports strictly separate code protection from installation readiness:
-  - `is_verified_protected`: Reports `True` when bytecode shrinking, R8 obfuscation, and DEX structure pass all objective checks.
-  - `is_installation_ready`: Reports `False` for unsigned APKs because the Android OS Package Manager enforces cryptographic signatures during installation (`INSTALL_PARSE_FAILED_NO_CERTIFICATES`).
-- **Keystore Privacy**: Passwords are read strictly via environment variable names (`apksigner --ks-pass env:<VAR>` and `keytool -storepass:env` / `-keypass:env` inside stripped `build_safe_env()` subprocess environments). They never appear in command-line arguments, logs, or parent `os.environ`.
+> [!WARNING]
+> **AppShield is NOT hack-proof or impossible to bypass.** Client-side code executing on user-controlled Android devices can always be analyzed, patched, or hooked by a sufficiently capable attacker.
 
----
-
-## Real-World Empirical Validation Evidence
-
-AppShield Android v1 has undergone full real-world validation against a controlled Android Gradle sample fixture:
-
-1. **Genuine Toolchain Build**:
-   - Completed release compilation via Gradle 8.2 and Eclipse Temurin JDK 17 in 186.06 seconds.
-   - Google R8 (version 8.2.47) and AGP (version 8.2.2) executed to produce release bytecode.
-2. **DEX Bytecode Obfuscation**:
-   - Class renaming verified via dual-evidence DEX inspection: 66.7% classes renamed.
-   - `com.appshield.sample.IdentifiableSecretService` renamed to class `a:`.
-   - `com.appshield.sample.PaymentSecurityValidator` renamed to class `b:`.
-   - Application entry point `com.appshield.sample.MainActivity` preserved intact.
-3. **Cryptographic Signing & Alignment**:
-   - Disposable 2048-bit RSA test key generated outside the repository (`CN=AppShield Disposable Test`).
-   - APK Signature Scheme v2 and v3 signatures validated (`apksigner verify --verbose` passed).
-   - 4-byte page alignment confirmed (`zipalign -c -v 4` code 0).
-4. **On-Device Runtime Execution (Emulator)**:
-   - Successfully installed on Android Emulator `emulator-5554` running **Android API 37 (Preview, x86_64 architecture)** via `adb install`.
-   - Cold launched `MainActivity` in 988 ms (`am start -W`, assigned PID: 7478).
-   - Process verified active and resident; window manager confirmed `MainActivity` as focused display window.
-   - Zero fatal exceptions and zero runtime aborts (`ClassNotFoundException: 0`, `NoSuchMethodError: 0`).
-   - Logcat captured empirical execution marker `System.out: AppShield Sample Initialized: 56`, proving obfuscated bytecode logic executed correctly at runtime.
-
-### Hardware & Compatibility Limitations
-- **Emulator vs. Physical Hardware**: All runtime execution testing to date was performed on an **x86_64 Android Emulator running Android API 37**. Dynamic testing on physical ARM64 / ARMv7 hardware across OEM distributions (e.g. Samsung Knox, Xiaomi MIUI) has not yet been conducted.
-- **Reverse Engineering Law**: Reverse engineering of client-side code running on user-controlled hardware can never be made impossible. Obfuscation raises attacker work factors and reverses trivial decompilation, but client-side software cannot be rendered 100% immune to analysis.
+Prominent documented limitations in `0.1.0`:
+- **Public-Key Replacement Bypass (`FND-SYS-E-01`, HIGH)**: Offline ECDSA P-256 license verification cannot prevent an attacker from unpacking the APK, replacing the embedded public key (`PUBLIC_KEY_B64`) and expected signing certificate, re-signing the APK, and signing a forged license with their own key. This was empirically demonstrated on `Pixel_7` during System F testing.
+- **Server-Side Trust Is Interface-Only**: `licensing.server_authorization` is a disabled-by-default configuration and policy interface; **no backend server is implemented or deployed**.
+- **Google Play Integrity Is Not Implemented**: `play_integrity_enabled` is a documented hook point only and is **not** implemented or verified.
+- **Client-Side Runtime HMAC Shares (`FND-SYS-D-01`, MEDIUM)**: XOR-split HMAC shares inside `AppShieldRuntimeDefense.java` are obfuscated, not secret against DEX reverse engineering.
+- **Unverified Dynamic Tooling**: Live Frida hooking resistance and interactive JADX decompilation audits have not been run in this environment (`frida` and `jadx` absent).
 
 ---
 
-## Isolation Architecture & Threat Model
+## Documentation
 
-1. **Filesystem Copy Isolation**: AppShield copies files into an ephemeral scratch directory under system temporary storage. This is a **filesystem isolation mechanism, NOT an operating system kernel sandbox** (such as seccomp, AppContainer, or Linux namespaces).
-2. **Subprocess Privileges**: Build tools (Gradle, Java, R8) execute with the standard operating system privileges of the invoking user.
-3. **Network Isolation**: Gradle `--offline` mode is a build-tool switch, not operating-system network isolation. Build scripts can execute arbitrary JVM bytecode; only trusted, verified build scripts should be executed.
-4. **Source Immutability**: All original source files are hashed before and after protection. Any file mutation triggers immediate rollback and execution abortion.
-
----
-
-## Running Tests & Quality Gates
-
-Run the automated test suite (336 unit and integration tests, covering both `tests/fixtures/sample_android_gradle_project/` and mocked generalized Kotlin DSL builds on `tests/fixtures/unrelated_android_gradle_project/`):
-```bash
-pytest --cov=appshield --cov-report=term-missing
-```
-> Note: End-to-end live Gradle compilation and emulator runtime execution have been performed on `tests/fixtures/sample_android_gradle_project/`; `tests/fixtures/unrelated_android_gradle_project/` validates multi-module Groovy/Kotlin DSL layout discovery, manifest entry-point preservation, and generalized verification logic under mocked build outputs.
-
-Run code quality and static security analysis:
-```bash
-# Code linting
-ruff check appshield tests
-
-# Formatting check
-ruff format --check appshield tests
-
-# Static type checking
-mypy appshield tests
-
-# Automated security scanner
-bandit -c pyproject.toml -r appshield
-```
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Systems A–G technical architecture and security boundaries
+- [PRD.md](PRD.md) — Product requirements and milestone status
+- [SECURITY.md](SECURITY.md) — Supported versions, vulnerability reporting, and known findings
+- [CHANGELOG.md](CHANGELOG.md) — `0.1.0` release candidate notes
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Development rules, offline testing, and quality gates
+- [docs/EXAMPLES.md](docs/EXAMPLES.md) — Quick-start configuration and CLI walkthrough
+- [docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md](docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md) — 18-scenario adversarial attack audit
+- [docs/FINAL_PRODUCTION_READINESS_AUDIT.md](docs/FINAL_PRODUCTION_READINESS_AUDIT.md) — System G release readiness report
 
 ---
 
 ## License
 
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+Licensed under the **MIT License**. See [LICENSE](LICENSE).

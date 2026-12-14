@@ -147,9 +147,7 @@ android {{
 """,
         encoding="utf-8",
     )
-    (app_dir / "proguard-rules.pro").write_text(
-        "# App R8 rules\n", encoding="utf-8"
-    )
+    (app_dir / "proguard-rules.pro").write_text("# App R8 rules\n", encoding="utf-8")
     (app_dir / "src" / "main" / "AndroidManifest.xml").write_text(
         """<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.acme.app">
     <application>
@@ -205,11 +203,18 @@ class VaultSample {
             parents=True, exist_ok=True
         )
         (core_dir / "build.gradle.kts").write_text(
-            f"plugins {{\n    {lib_plugin_block}\n    id(\"org.jetbrains.kotlin.android\")\n}}\n",
+            f'plugins {{\n    {lib_plugin_block}\n    id("org.jetbrains.kotlin.android")\n}}\n',
             encoding="utf-8",
         )
         (
-            core_dir / "src" / "main" / "kotlin" / "com" / "acme" / "core" / "CoreKeys.kt"
+            core_dir
+            / "src"
+            / "main"
+            / "kotlin"
+            / "com"
+            / "acme"
+            / "core"
+            / "CoreKeys.kt"
         ).write_text(
             'package com.acme.core\nclass CoreKeys {\n    val coreKey = "CORE_B1_TOKEN_001"\n}\n',
             encoding="utf-8",
@@ -224,7 +229,14 @@ class VaultSample {
             f"plugins {{\n    {dyn_plugin_block}\n}}\n", encoding="utf-8"
         )
         (
-            feat_dir / "src" / "main" / "java" / "com" / "acme" / "pay" / "PayModule.java"
+            feat_dir
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "acme"
+            / "pay"
+            / "PayModule.java"
         ).write_text(
             'package com.acme.pay;\npublic class PayModule { String p = "PAY_B1_KEY"; }\n',
             encoding="utf-8",
@@ -239,7 +251,14 @@ class VaultSample {
             'plugins {\n    kotlin("jvm")\n}\n', encoding="utf-8"
         )
         (
-            jvm_dir / "src" / "main" / "kotlin" / "com" / "acme" / "shared" / "Shared.kt"
+            jvm_dir
+            / "src"
+            / "main"
+            / "kotlin"
+            / "com"
+            / "acme"
+            / "shared"
+            / "Shared.kt"
         ).write_text(
             'package com.acme.shared\nobject Shared { val id = "SHARED_ID" }\n',
             encoding="utf-8",
@@ -378,7 +397,7 @@ platform: android
 input:
   project_dir: "{proj.as_posix()}"
 output:
-  dir: "{(tmp_path / 'out').as_posix()}"
+  dir: "{(tmp_path / "out").as_posix()}"
 data_protection:
   enabled: true
   selection_mode: explicit
@@ -507,7 +526,9 @@ def test_mutf8_strict_rejects_corrupt_bytes() -> None:
     with pytest.raises(DexParseError):
         decode_mutf8(b"bad\x00nul", errors="strict")
     with pytest.raises(DexParseError):
-        decode_mutf8(b"\xf0\x9f\x94\x90", errors="strict")  # standard 4-byte UTF-8 != MUTF-8
+        decode_mutf8(
+            b"\xf0\x9f\x94\x90", errors="strict"
+        )  # standard 4-byte UTF-8 != MUTF-8
     # Replace handler survives cleanly
     assert "\ufffd" in decode_mutf8(b"bad\xffend", errors="replace")
 
@@ -625,7 +646,9 @@ def test_classifier_compatibility_categories_and_unsupported_constructs() -> Non
             "out_of_scope",
         ),
         (
-            TargetCandidate(class_name="com.acme.app.R$string", literal_value="app_name"),
+            TargetCandidate(
+                class_name="com.acme.app.R$string", literal_value="app_name"
+            ),
             "resource_related",
         ),
         (
@@ -745,7 +768,9 @@ def test_diagnostics_never_leak_plaintext_target_secrets(tmp_path: Path) -> None
         "SWITCH_SENSITIVE_KEY",
         "KOTLIN_METADATA_SIG_SECRET_CHECK",
     ):
-        assert secret not in serialized, f"Plaintext literal leaked in diagnostics: {secret}"
+        assert secret not in serialized, (
+            f"Plaintext literal leaked in diagnostics: {secret}"
+        )
 
     # Verify required structured categories were detected cleanly
     assert report.counts_by_category.get("eligible", 0) >= 2
@@ -828,7 +853,11 @@ def test_chk_vlt_01_b1_reports_skipped_honestly_without_claiming_encryption(
 ) -> None:
     _create_android_project(tmp_path)
     apk = _package_apk(
-        {"classes.dex": create_synthetic_dex(["com.acme.app.a"], ["B1_SECRET_VALUE_Java99"])},
+        {
+            "classes.dex": create_synthetic_dex(
+                ["com.acme.app.a"], ["B1_SECRET_VALUE_Java99"]
+            )
+        },
         tmp_path / "app.apk",
     )
     dp_cfg = DataProtectionConfig(enabled=True, selection_mode="all_app_classes")
@@ -914,11 +943,7 @@ def test_chk_vlt_01_future_vault_verification_exact_mutf8_and_leak_variants(
 
     # 2. Exact MUTF-8 NUL & 4-byte emoji leak detection -> FAIL & redacted
     leak_mutf8_apk = _package_apk(
-        {
-            "classes.dex": create_synthetic_dex(
-                ["a.b"], [secret_nul, secret_emoji]
-            )
-        },
+        {"classes.dex": create_synthetic_dex(["a.b"], [secret_nul, secret_emoji])},
         tmp_path / "leak_mutf8.apk",
     )
     res_mutf8 = engine.check_vlt_01(
@@ -1073,7 +1098,9 @@ def test_adapter_stage_and_protect_b1_blocking_and_non_blocking(
 
         # 3. Default data_protection.enabled=False preserves 7-check baseline
         out_default = tmp_path / "out_default"
-        cfg_default = validate_and_parse_config(_make_base_raw_config(proj, out_default))
+        cfg_default = validate_and_parse_config(
+            _make_base_raw_config(proj, out_default)
+        )
         runner_default = _MockProtectGradleRunner(proj, dex_strings=["app_runtime_str"])
         res_default = adapter.stage_and_protect(
             cfg_default, runner=runner_default, allow_simulated=False
@@ -1236,7 +1263,9 @@ dependencies {
         encoding="utf-8",
     )
 
-    lib_src = proj / "modules" / "custom" / "src" / "main" / "java" / "com" / "acme" / "lib"
+    lib_src = (
+        proj / "modules" / "custom" / "src" / "main" / "java" / "com" / "acme" / "lib"
+    )
     lib_src.mkdir(parents=True, exist_ok=True)
     (lib_src / "LibKey.java").write_text(
         'package com.acme.lib;\nclass LibKey { String k = "CAT_LIB"; }\n',
@@ -1250,7 +1279,9 @@ dependencies {
         encoding="utf-8",
     )
 
-    orphan_src = proj / "orphan_lib" / "src" / "main" / "java" / "com" / "acme" / "orphan"
+    orphan_src = (
+        proj / "orphan_lib" / "src" / "main" / "java" / "com" / "acme" / "orphan"
+    )
     orphan_src.mkdir(parents=True, exist_ok=True)
     (orphan_src / "Orphan.java").write_text(
         'package com.acme.orphan;\nclass Orphan { String o = "ORPHAN"; }\n',
@@ -1282,4 +1313,3 @@ dependencies {
 
     report = analyze_project_string_targets(proj, cfg)
     assert report.has_blocking_partial_coverage is True
-

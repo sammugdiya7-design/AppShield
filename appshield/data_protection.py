@@ -610,7 +610,9 @@ def _parse_version_catalog_plugins(project_dir: Path) -> dict[str, str]:
     plugins_map: dict[str, str] = {}
     for toml_path in sorted(catalogs_dir.glob("*.versions.toml")):
         in_plugins = False
-        for line in toml_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in toml_path.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines():
             clean = line.split("#", 1)[0].strip()
             if not clean:
                 continue
@@ -761,7 +763,8 @@ def _scan_module_sources(
     source_count = 0
 
     if re.search(r"org\.jetbrains\.kotlin|kotlin\s*\(", build_text) or (
-        plugins and bool({"org.jetbrains.kotlin.android", "org.jetbrains.kotlin.jvm"} & plugins)
+        plugins
+        and bool({"org.jetbrains.kotlin.android", "org.jetbrains.kotlin.jvm"} & plugins)
     ):
         langs.add("kotlin")
 
@@ -897,7 +900,9 @@ def discover_android_modules(
     if not candidate_module_paths:
         if root_build is not None:
             root_type, _, _, _ = _detect_module_type(
-                _strip_comments(root_build.read_text(encoding="utf-8", errors="replace")),
+                _strip_comments(
+                    root_build.read_text(encoding="utf-8", errors="replace")
+                ),
                 catalog_plugins=catalog_plugins,
             )
             if root_type != "unknown":
@@ -1108,9 +1113,7 @@ def discover_android_modules(
             "require distinct per-module Vault class/package namespaces or isolated build passes."
         )
     elif dynamic_feature_modules and any(
-        m.policy_selected
-        for m in modules
-        if m.module_type == "android_dynamic_feature"
+        m.policy_selected for m in modules if m.module_type == "android_dynamic_feature"
     ):
         duplicate_vault_risk = True
         duplicate_vault_risk_reason = (
@@ -1180,10 +1183,9 @@ def classify_string_target(
         minfo = mod_map.get(_normalize_module_path(candidate.module_name))
         if minfo is not None:
             mod_type = minfo.module_type
-    elif (
-        not candidate.from_external_dependency
-        and _normalize_module_path(candidate.module_name) in (":app", ":mobile")
-    ):
+    elif not candidate.from_external_dependency and _normalize_module_path(
+        candidate.module_name
+    ) in (":app", ":mobile"):
         # Standalone unit call without project-wide module discovery treats app module defaults cleanly.
         mod_type = "android_app"
 
@@ -1238,12 +1240,9 @@ def classify_string_target(
         )
 
     if ownership == "external_maven_dependency":
-        opted_third_party = (
-            candidate.class_name in config.include_classes
-            or any(
-                _matches_package_rule(candidate.class_name, pkg)
-                for pkg in config.include_third_party_packages
-            )
+        opted_third_party = candidate.class_name in config.include_classes or any(
+            _matches_package_rule(candidate.class_name, pkg)
+            for pkg in config.include_third_party_packages
         )
         if not opted_third_party:
             return _result(
@@ -1338,7 +1337,9 @@ def classify_string_target(
             candidate.class_name in config.include_classes
             or any(
                 _matches_package_rule(candidate.class_name, pkg)
-                for pkg in (config.include_packages + config.include_third_party_packages)
+                for pkg in (
+                    config.include_packages + config.include_third_party_packages
+                )
             )
             or _matches_explicit_target(candidate, config.explicit_targets)
         )
@@ -1511,9 +1512,7 @@ def _decode_java_string_escapes(raw_inner: str) -> str:
     return _JAVA_ESCAPE_RE.sub(_replace_escape, raw_inner)
 
 
-def _qualify_default_file_class(
-    package_name: str, src_file: Path
-) -> str:
+def _qualify_default_file_class(package_name: str, src_file: Path) -> str:
     """Return JVM binary class name for top-level file declarations (e.g. `pkg.FileKt`)."""
     base = src_file.stem
     if src_file.suffix.lower() == ".kt" and not base.endswith("Kt"):
@@ -1647,15 +1646,13 @@ def extract_source_string_candidates(
                 ann_m = ANNOTATION_LINE_RE.search(code_only)
                 if ann_m and "(" in code_only[ann_m.end() :]:
                     active_ann_name = ann_m.group(1)
-                    ann_paren_depth = code_only[ann_m.start() :].count(
-                        "("
-                    ) - code_only[ann_m.start() :].count(")")
+                    ann_paren_depth = code_only[ann_m.start() :].count("(") - code_only[
+                        ann_m.start() :
+                    ].count(")")
                 elif active_ann_name is not None:
                     ann_paren_depth += code_only.count("(") - code_only.count(")")
 
-                line_ann_name = (
-                    ann_m.group(1) if ann_m else None
-                ) or active_ann_name
+                line_ann_name = (ann_m.group(1) if ann_m else None) or active_ann_name
 
                 literals = STRING_LITERAL_RE.findall(line)
                 if literals:

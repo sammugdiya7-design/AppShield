@@ -63,6 +63,7 @@ class ApkSignatureVerificationResult:
     v3_scheme_signed: bool = False
     v4_scheme_signed: bool = False
     signer_certificate_dn: str | None = None
+    signer_cert_sha256: str | None = None
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     raw_output: str = ""
@@ -250,12 +251,76 @@ def generate_disposable_test_keystore(
     return resolved_path
 
 
+def extract_keystore_cert_sha256(
+    signing_config: SigningConfig,
+    keytool_path: Path | None = None,
+) -> str | None:
+    """
+    Extract the SHA-256 certificate fingerprint (64-hex lowercase) from a
+    configured keystore before APK signing so System D can pin the expected
+    signing identity inside the staged runtime verifier.
+    """
+    if (
+        not signing_config.enabled
+        or not signing_config.keystore_path
+        or not signing_config.key_alias
+        or not signing_config.keystore_password_env
+    ):
+        return None
+
+    resolved_ks = signing_config.keystore_path.resolve()
+    if not resolved_ks.is_file():
+        return None
+    ks_pass = os.environ.get(signing_config.keystore_password_env)
+    if not ks_pass:
+        return None
+    tool = find_keytool(keytool_path)
+    if tool is None:
+        return None
+
+    pass_env = f"APPSHIELD_KT_PASS_{uuid.uuid4().hex[:12]}"
+    safe_env = build_safe_env(extra_env={pass_env: ks_pass})
+    cmd = [
+        str(tool),
+        "-list",
+        "-v",
+        "-keystore",
+        str(resolved_ks),
+        "-alias",
+        signing_config.key_alias,
+        "-storepass:env",
+        pass_env,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=safe_env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+    if proc.returncode != 0:
+        return None
+    m = re.search(
+        r"SHA256:\s*([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31})",
+        proc.stdout,
+    )
+    if not m:
+        return None
+    return m.group(1).replace(":", "").lower()
+
+
 def zipalign_apk(
     input_apk: Path,
     output_apk: Path,
     zipalign_path: Path | None = None,
     alignment: int = 4,
     overwrite: bool = False,
+    page_size_kb: int = 4,
 ) -> Path:
     """
     Align uncompressed APK archive data boundaries to 4-byte page boundaries using zipalign.
@@ -287,9 +352,14 @@ def zipalign_apk(
 
     output_resolved.parent.mkdir(parents=True, exist_ok=True)
 
+    if page_size_kb not in (4, 16):
+        raise ZipAlignError(
+            f"Unsupported zipalign page_size_kb={page_size_kb} (expected 4 or 16)."
+        )
+    page_flag = ["-P", "16"] if page_size_kb == 16 else ["-p"]
     cmd = [
         str(tool),
-        "-p",  # page-align shared object files
+        *page_flag,  # page-align uncompressed .so files (4 KB or 16 KB)
         "-f",  # overwrite existing outputFile
         str(alignment),
         str(input_resolved),
@@ -323,6 +393,7 @@ def verify_zipalign(
     apk_path: Path,
     zipalign_path: Path | None = None,
     alignment: int = 4,
+    page_size_kb: int = 4,
 ) -> bool:
     """
     Verify that an APK's data boundaries are aligned on 4-byte boundaries.
@@ -339,9 +410,11 @@ def verify_zipalign(
             "Android SDK 'zipalign' tool was not found to verify alignment."
         )
 
+    page_flag = ["-P", "16"] if page_size_kb == 16 else []
     cmd = [
         str(tool),
         "-c",  # check alignment
+        *page_flag,
         "-v",  # verbose
         str(alignment),
         str(resolved),
@@ -495,6 +568,7 @@ def verify_apk_signature(
         str(tool),
         "verify",
         "--verbose",
+        "--print-certs",
         str(resolved),
     ]
 
@@ -549,6 +623,12 @@ def verify_apk_signature(
         r"Signer #[0-9]+ certificate DN:\s*(.+)", output, re.IGNORECASE
     )
     cert_dn = dn_match.group(1).strip() if dn_match else None
+    sha_match = re.search(
+        r"Signer #[0-9]+ certificate SHA-256 digest:\s*([0-9a-fA-F]{64})",
+        output,
+        re.IGNORECASE,
+    )
+    cert_sha256 = sha_match.group(1).lower() if sha_match else None
 
     errors: list[str] = []
     warnings: list[str] = []
@@ -567,6 +647,7 @@ def verify_apk_signature(
         v3_scheme_signed=v3,
         v4_scheme_signed=v4,
         signer_certificate_dn=cert_dn,
+        signer_cert_sha256=cert_sha256,
         warnings=warnings,
         errors=errors,
         raw_output=output,
@@ -581,6 +662,7 @@ def align_and_sign_apk(
     apksigner_path: Path | None = None,
     allow_production_signing: bool = False,
     overwrite: bool = False,
+    page_size_kb: int = 4,
 ) -> SigningResult:
     """
     Orchestrate the complete, verified APK alignment and signing pipeline.
@@ -620,10 +702,14 @@ def align_and_sign_apk(
             zipalign_path=zipalign_path,
             alignment=4,
             overwrite=overwrite,
+            page_size_kb=page_size_kb,
         )
 
         is_aligned = verify_zipalign(
-            aligned_unsigned_target, zipalign_path=zipalign_path, alignment=4
+            aligned_unsigned_target,
+            zipalign_path=zipalign_path,
+            alignment=4,
+            page_size_kb=page_size_kb,
         )
         if not is_aligned:
             raise ZipAlignError(
@@ -663,6 +749,7 @@ def align_and_sign_apk(
         zipalign_path=zipalign_path,
         alignment=4,
         overwrite=True,
+        page_size_kb=page_size_kb,
     )
 
     # Final signed APK
@@ -702,7 +789,10 @@ def align_and_sign_apk(
 
     # Step 5: Check alignment without modifying the signed APK
     is_aligned = verify_zipalign(
-        final_signed_apk, zipalign_path=zipalign_path, alignment=4
+        final_signed_apk,
+        zipalign_path=zipalign_path,
+        alignment=4,
+        page_size_kb=page_size_kb,
     )
     if not is_aligned:
         raise ZipAlignError(

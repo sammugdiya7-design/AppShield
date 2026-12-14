@@ -56,7 +56,11 @@ from appshield.sandbox import (
     SourceImmutabilityError,
     compute_file_sha256,
 )
-from appshield.signing import SigningError, align_and_sign_apk
+from appshield.signing import (
+    SigningError,
+    align_and_sign_apk,
+    extract_keystore_cert_sha256,
+)
 from appshield.vault_engine import (
     VaultTransformLedger,
     build_agp_transform_jar,
@@ -1119,11 +1123,14 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 native_plan = None
                 native_ledger = None
                 jni_discovery = None
+                rtd_cpp_path = None
+                rtd_hmac_key = None
+                rtd_cert_sha256 = None
                 native_compile_requested = bool(
                     config.native_protection.enabled
                     and config.native_protection.mode in ("compile", "protect")
                 )
-                if config.native_protection.enabled:
+                if config.native_protection.enabled or config.runtime_defense.enabled:
                     from appshield.jni_protection import (
                         discover_jni_project,
                         generate_jni_r8_keep_rules,
@@ -1146,12 +1153,133 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         f"jni_source={len(jni_discovery.source_methods)}, "
                         f"jni_dynamic={len(jni_discovery.dynamic_registrations)}."
                     )
+
+                    if (
+                        config.runtime_defense.enabled
+                        and native_discovery.included_modules
+                    ):
+                        from appshield.runtime_defense import (
+                            generate_hmac_key_and_shares,
+                            stage_runtime_defense_android,
+                        )
+
+                        rtd_cert_sha256 = (
+                            config.runtime_defense.expected_signing_cert_sha256
+                            or extract_keystore_cert_sha256(config.android.signing)
+                        )
+                        rtd_hmac_key, rtd_share_a, rtd_share_b = (
+                            generate_hmac_key_and_shares()
+                        )
+                        first_rtd_mod = next(
+                            (
+                                m
+                                for m in native_discovery.modules
+                                if m.module_path
+                                in set(native_discovery.included_modules)
+                            ),
+                            None,
+                        )
+                        if first_rtd_mod is not None:
+                            rtd_lib_names = tuple(
+                                f"lib{lc.library_name}.so"
+                                for lc in jni_discovery.load_library_calls
+                                if not lc.is_dynamic_argument
+                            )
+                            rtd_java, rtd_cpp_path, _rtd_prov = (
+                                stage_runtime_defense_android(
+                                    staging_dir=staging_dir,
+                                    app_module_dir=first_rtd_mod.module_dir,
+                                    cfg=config.runtime_defense,
+                                    expected_cert_sha256=rtd_cert_sha256,
+                                    expected_lib_names=rtd_lib_names,
+                                    hmac_key=rtd_hmac_key,
+                                    share_a=rtd_share_a,
+                                    share_b=rtd_share_b,
+                                    licensing_enabled=config.licensing.enabled,
+                                )
+                            )
+                            logs.append(
+                                f"Staged System D runtime defense: '{rtd_java.name}' + '{rtd_cpp_path.name}'."
+                            )
+
+                    if config.licensing.enabled:
+                        from appshield.licensing import stage_licensing_android
+
+                        lic_app_dir = (
+                            staging_dir / module_name.lstrip(":")
+                            if module_name
+                            else staging_dir / "app"
+                        )
+                        if (
+                            not lic_app_dir.is_dir()
+                            and native_discovery.included_modules
+                        ):
+                            lic_app_dir = next(
+                                m.module_dir
+                                for m in native_discovery.modules
+                                if m.module_path
+                                in set(native_discovery.included_modules)
+                            )
+                        lic_pkg = (
+                            config.licensing.expected_package_name
+                            or config.project_name
+                        )
+                        manifest_xml = (
+                            lic_app_dir / "src" / "main" / "AndroidManifest.xml"
+                        )
+                        if (
+                            not config.licensing.expected_package_name
+                            and manifest_xml.is_file()
+                        ):
+                            import re as _re_pkg
+
+                            m_pkg = _re_pkg.search(
+                                r'<manifest\b[^>]*\bpackage\s*=\s*["\']([^"\']+)["\']',
+                                manifest_xml.read_text(
+                                    encoding="utf-8", errors="ignore"
+                                ),
+                            )
+                            if m_pkg:
+                                lic_pkg = m_pkg.group(1)
+                        # Also check namespace / applicationId in build.gradle(.kts)
+                        if not config.licensing.expected_package_name:
+                            for bf_name in ("build.gradle", "build.gradle.kts"):
+                                bf = lic_app_dir / bf_name
+                                if bf.is_file():
+                                    import re as _re
+
+                                    m_app_id = _re.search(
+                                        r'applicationId\s*=?\s*["\']([^"\']+)["\']',
+                                        bf.read_text(encoding="utf-8", errors="ignore"),
+                                    )
+                                    if m_app_id:
+                                        lic_pkg = m_app_id.group(1)
+                                        break
+                        lic_cert = (
+                            config.licensing.expected_signing_cert_sha256
+                            or extract_keystore_cert_sha256(config.android.signing)
+                        )
+                        lic_stage_info = stage_licensing_android(
+                            app_module_dir=lic_app_dir,
+                            cfg=config.licensing,
+                            package_name=lic_pkg,
+                            expected_cert_sha256=lic_cert,
+                        )
+                        logs.append(
+                            f"Staged System E licensing & authenticity (mode={config.licensing.mode}, "
+                            f"key_id={lic_stage_info.get('key_id')}, "
+                            f"bundled_license={lic_stage_info.get('bundled_license')})."
+                        )
+
                     if native_compile_requested and native_discovery.included_modules:
                         jni_keep_path = None
                         if config.native_protection.preserve_jni_r8_compatibility:
                             r8_jni_plan = generate_jni_r8_keep_rules(
                                 work_dir=(staging_dir / ".appshield_native").resolve(),
                                 jni_discovery=jni_discovery,
+                                preserve_runtime_integrity_class=config.native_protection.stage_runtime_integrity_verifier,
+                                preserve_runtime_defense_classes=config.runtime_defense.enabled,
+                                preserve_licensing_classes=config.licensing.enabled,
                             )
                             jni_keep_path = r8_jni_plan.rules_path
                             logs.append(
@@ -1163,6 +1291,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                             cfg=config.native_protection,
                             discovery=native_discovery,
                             jni_keep_rules_path=jni_keep_path,
+                            runtime_defense_cpp_path=rtd_cpp_path,
                         )
                         extra_gradle_args.extend(
                             [
@@ -1171,9 +1300,38 @@ class AndroidPipelineAdapter(PlatformAdapter):
                             ]
                         )
                         logs.append(
-                            f"Staged System C3/C4 native init-script "
+                            f"Staged System C3/C4/D native init-script "
                             f"(c_flags={list(native_plan.c_flags)}, linker_flags={list(native_plan.linker_flags)})."
                         )
+                        if config.native_protection.stage_runtime_integrity_verifier:
+                            from appshield.native_integrity import (
+                                stage_runtime_integrity_verifier,
+                            )
+
+                            first_mod = next(
+                                (
+                                    m
+                                    for m in native_discovery.modules
+                                    if m.module_path
+                                    in set(native_discovery.included_modules)
+                                ),
+                                None,
+                            )
+                            if first_mod is not None:
+                                lib_names = tuple(
+                                    f"lib{lc.library_name}.so"
+                                    for lc in jni_discovery.load_library_calls
+                                    if not lc.is_dynamic_argument
+                                )
+                                j_path, _c_path = stage_runtime_integrity_verifier(
+                                    staging_dir=staging_dir,
+                                    app_module_dir=first_mod.module_dir,
+                                    expected_cert_sha256=None,
+                                    expected_lib_names=lib_names,
+                                )
+                                logs.append(
+                                    f"Staged System C6 runtime integrity verifier: '{j_path.name}'."
+                                )
 
                 # 7. Execute Gradle build inside staging sandbox
                 if runner is not None:
@@ -1292,12 +1450,21 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 logs.append(f"Located R8 mapping file: '{mapping_file.name}'")
 
                 # 10. Align and sign within staging sandbox
+                target_page_size_kb = (
+                    16
+                    if (
+                        config.native_protection.enabled
+                        and config.native_protection.enforce_16k_alignment
+                    )
+                    else 4
+                )
                 signing_res = align_and_sign_apk(
                     unsigned_apk=raw_apk,
                     output_dir=staging_dir / "appshield_signing_temp",
                     signing_config=config.android.signing,
                     allow_production_signing=allow_production_signing,
                     overwrite=True,
+                    page_size_kb=target_page_size_kb,
                 )
                 logs.append(
                     f"Alignment and signing completed: signature_type='{signing_res.signature_type}'"
@@ -1355,6 +1522,52 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         f"retained={len(native_ledger.retained_symbol_files)})."
                     )
 
+                native_integrity_manifest = None
+                if (
+                    config.native_protection.enabled
+                    and config.native_protection.mode == "protect"
+                    and config.native_protection.enable_native_integrity
+                ):
+                    from appshield.native_integrity import (
+                        build_native_integrity_manifest,
+                    )
+
+                    native_integrity_manifest = build_native_integrity_manifest(
+                        apk_path=signing_res.final_apk_path,
+                        project_name=config.project_name,
+                        build_id=sandbox.build_id,
+                        native_discovery=native_discovery,
+                        include_prebuilt_libs=config.native_protection.include_prebuilt_libs,
+                    )
+                    logs.append(
+                        f"Generated System C6 native integrity manifest "
+                        f"(libraries={len(native_integrity_manifest.libraries)})."
+                    )
+
+                rtd_manifest = None
+                if config.runtime_defense.enabled and rtd_hmac_key is not None:
+                    from appshield.runtime_defense import (
+                        build_authenticated_runtime_manifest,
+                    )
+
+                    sig_sha = rtd_cert_sha256 or (
+                        signing_res.signature_verification.signer_cert_sha256
+                        if signing_res.signature_verification is not None
+                        else None
+                    )
+                    rtd_manifest = build_authenticated_runtime_manifest(
+                        apk_path=signing_res.final_apk_path,
+                        project_name=config.project_name,
+                        build_id=sandbox.build_id,
+                        hmac_key=rtd_hmac_key,
+                        expected_abis=tuple(config.native_protection.abis),
+                        signing_cert_sha256=sig_sha,
+                    )
+                    logs.append(
+                        f"Generated System D authenticated runtime manifest "
+                        f"(libraries={len(rtd_manifest.libraries)})."
+                    )
+
                 engine = VerificationEngine(project_name=config.project_name)
                 if expected_entry_points is not None:
                     entries = expected_entry_points
@@ -1389,6 +1602,12 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     native_ledger=native_ledger,
                     native_symbols_out=native_symbols_out,
                     jni_discovery=jni_discovery,
+                    native_integrity_manifest=native_integrity_manifest,
+                    runtime_defense_config=config.runtime_defense,
+                    runtime_defense_manifest=rtd_manifest,
+                    runtime_defense_hmac_key=rtd_hmac_key,
+                    licensing_config=config.licensing,
+                    expected_package_name=config.licensing.expected_package_name,
                 )
 
                 # 12. Verify original source tree immutability BEFORE publishing ANY output, mapping, or report
@@ -1414,6 +1633,24 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 audit_md_dest.write_text(
                     format_report_markdown(verification_report), encoding="utf-8"
                 )
+                if native_integrity_manifest is not None:
+                    integrity_dest = (
+                        config.output.dir / "appshield_native_integrity.json"
+                    )
+                    integrity_dest.write_text(
+                        native_integrity_manifest.to_json(indent=2), encoding="utf-8"
+                    )
+                    logs.append(
+                        f"Exported System C6 native integrity manifest: '{integrity_dest}'"
+                    )
+                if rtd_manifest is not None:
+                    rtd_dest = config.output.dir / "appshield_runtime_manifest.json"
+                    rtd_dest.write_text(
+                        rtd_manifest.to_json(indent=2), encoding="utf-8"
+                    )
+                    logs.append(
+                        f"Exported System D authenticated runtime manifest: '{rtd_dest}'"
+                    )
 
                 # 14. Release Acceptance & Simulation Barrier:
                 # Simulation/mocked execution is NEVER exported as a protected release
@@ -1471,6 +1708,22 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     "native_verification_status": verification_report.native_verification_status,
                     "is_jni_verified": str(verification_report.is_jni_verified),
                     "jni_verification_status": verification_report.jni_verification_status,
+                    "page_size_16k_status": verification_report.page_size_16k_status,
+                    "is_native_integrity_verified": str(
+                        verification_report.is_native_integrity_verified
+                    ),
+                    "native_integrity_status": verification_report.native_integrity_status,
+                    "is_runtime_defense_verified": str(
+                        verification_report.is_runtime_defense_verified
+                    ),
+                    "runtime_defense_status": verification_report.runtime_defense_status,
+                    "is_licensing_verified": str(
+                        verification_report.is_licensing_verified
+                    ),
+                    "is_authenticity_verified": str(
+                        verification_report.is_authenticity_verified
+                    ),
+                    "licensing_status": verification_report.licensing_status,
                     "protection_tier": verification_report.protection_tier,
                     "verification_status": verification_report.verification_status,
                     "policy_status": policy.status_label,
@@ -1531,6 +1784,14 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         native_verification_status=verification_report.native_verification_status,
                         is_jni_verified=verification_report.is_jni_verified,
                         jni_verification_status=verification_report.jni_verification_status,
+                        page_size_16k_status=verification_report.page_size_16k_status,
+                        is_native_integrity_verified=verification_report.is_native_integrity_verified,
+                        native_integrity_status=verification_report.native_integrity_status,
+                        is_runtime_defense_verified=verification_report.is_runtime_defense_verified,
+                        runtime_defense_status=verification_report.runtime_defense_status,
+                        is_licensing_verified=verification_report.is_licensing_verified,
+                        is_authenticity_verified=verification_report.is_authenticity_verified,
+                        licensing_status=verification_report.licensing_status,
                         protection_tier=verification_report.protection_tier,
                     )
 
@@ -1554,6 +1815,14 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     native_verification_status=verification_report.native_verification_status,
                     is_jni_verified=verification_report.is_jni_verified,
                     jni_verification_status=verification_report.jni_verification_status,
+                    page_size_16k_status=verification_report.page_size_16k_status,
+                    is_native_integrity_verified=verification_report.is_native_integrity_verified,
+                    native_integrity_status=verification_report.native_integrity_status,
+                    is_runtime_defense_verified=verification_report.is_runtime_defense_verified,
+                    runtime_defense_status=verification_report.runtime_defense_status,
+                    is_licensing_verified=verification_report.is_licensing_verified,
+                    is_authenticity_verified=verification_report.is_authenticity_verified,
+                    licensing_status=verification_report.licensing_status,
                     protection_tier=verification_report.protection_tier,
                 )
         except (OverwriteError, SourceImmutabilityError):

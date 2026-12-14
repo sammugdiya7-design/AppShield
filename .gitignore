@@ -37,6 +37,7 @@ htmlcov/
 .appshield_staging/
 .appshield_cache/
 dist/protected/
+release/
 
 # Android build outputs, keystores, and R8 mapping files
 .gradle/

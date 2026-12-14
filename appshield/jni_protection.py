@@ -692,6 +692,9 @@ def generate_jni_r8_keep_rules(
     *,
     work_dir: Path,
     jni_discovery: NativeJniDiscoveryReport,
+    preserve_runtime_integrity_class: bool = False,
+    preserve_runtime_defense_classes: bool = False,
+    preserve_licensing_classes: bool = False,
 ) -> R8JniKeepPlan:
     """
     Generate targeted R8/ProGuard keep rules inside `work_dir` so R8 preserves
@@ -729,6 +732,29 @@ def generate_jni_r8_keep_rules(
                 f"-keepclassmembers,includedescriptorclasses class {cls} {{",
                 "    native <methods>;",
                 "}",
+            ]
+        )
+
+    if preserve_runtime_integrity_class:
+        lines.extend(
+            [
+                "-keep class com.appshield.nativeintegrity.NativeIntegrityVerifier { *; }",
+                "-keep class com.appshield.nativeintegrity.NativeIntegrityVerifier$IntegrityStatus { *; }",
+            ]
+        )
+    if preserve_runtime_defense_classes:
+        lines.extend(
+            [
+                "-keep class com.appshield.runtime.AppShieldRuntimeDefense { *; }",
+                "-keep class com.appshield.runtime.AppShieldRuntimeDefense$RuntimeReport { *; }",
+                "-keep class com.appshield.runtime.AppShieldRuntimeInitProvider { *; }",
+            ]
+        )
+    if preserve_licensing_classes:
+        lines.extend(
+            [
+                "-keep class com.appshield.runtime.AppShieldLicenseVerifier { *; }",
+                "-keep class com.appshield.runtime.AppShieldLicenseVerifier$LicenseEvaluation { *; }",
             ]
         )
 

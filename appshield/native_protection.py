@@ -185,6 +185,7 @@ def _generate_version_script(
     cfg: NativeProtectionConfig,
     work_dir: Path,
     jni_methods: tuple[SourceJniMethod, ...],
+    include_runtime_defense: bool = False,
 ) -> Path | None:
     """Generate or stage the GNU/LLD `--version-script` inside `work_dir`."""
     if not cfg.use_version_script:
@@ -214,6 +215,8 @@ def _generate_version_script(
     for sym in cfg.allowed_exports:
         if sym not in globals_list:
             globals_list.append(sym)
+    if include_runtime_defense and "Java_com_appshield_runtime_*" not in globals_list:
+        globals_list.append("Java_com_appshield_runtime_*")
 
     lines = ["{"]
     if globals_list:
@@ -231,6 +234,7 @@ def prepare_native_protection_plan(
     cfg: NativeProtectionConfig,
     discovery: NativeProjectDiscoveryReport,
     jni_keep_rules_path: Path | None = None,
+    runtime_defense_cpp_path: Path | None = None,
 ) -> NativeProtectionPlan:
     """
     Build the staged System C3 native compiler/linker flag plan, version script,
@@ -240,7 +244,12 @@ def prepare_native_protection_plan(
     work_dir.mkdir(parents=True, exist_ok=True)
 
     jni_methods = extract_source_native_methods(discovery)
-    vscript_path = _generate_version_script(cfg, work_dir, jni_methods)
+    vscript_path = _generate_version_script(
+        cfg,
+        work_dir,
+        jni_methods,
+        include_runtime_defense=runtime_defense_cpp_path is not None,
+    )
 
     c_flags: list[str] = []
     cxx_flags: list[str] = []
@@ -257,6 +266,10 @@ def prepare_native_protection_plan(
     linker_flags: list[str] = []
     if cfg.exclude_libs:
         linker_flags.append("-Wl,--exclude-libs,ALL")
+    if cfg.enforce_16k_alignment:
+        linker_flags.extend(
+            ["-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384"]
+        )
     if vscript_path is not None:
         linker_flags.append(f"-Wl,--version-script={vscript_path.as_posix()}")
 
@@ -281,6 +294,9 @@ def prepare_native_protection_plan(
         cmake_lines.append(f'add_compile_options("{src_map_arg}")')
     if cfg.exclude_libs:
         cmake_lines.append('add_link_options("-Wl,--exclude-libs,ALL")')
+    if cfg.enforce_16k_alignment:
+        cmake_lines.append('add_link_options("-Wl,-z,max-page-size=16384")')
+        cmake_lines.append('add_link_options("-Wl,-z,common-page-size=16384")')
     if vscript_path is not None:
         cmake_lines.append(
             f'configure_file("{vscript_path.as_posix()}" "${{CMAKE_BINARY_DIR}}/appshield_exports.map" COPYONLY)'
@@ -288,6 +304,11 @@ def prepare_native_protection_plan(
         cmake_lines.append(
             'add_link_options("-Wl,--version-script=appshield_exports.map")'
         )
+    if runtime_defense_cpp_path is not None:
+        cmake_lines.append(
+            f'add_library(appshield_rtd SHARED "{runtime_defense_cpp_path.resolve().as_posix()}")'
+        )
+        cmake_lines.append("target_link_libraries(appshield_rtd log)")
     cmake_include_path.write_text("\n".join(cmake_lines) + "\n", encoding="utf-8")
 
     included_json = json.dumps(list(discovery.included_modules))

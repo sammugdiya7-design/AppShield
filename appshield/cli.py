@@ -169,6 +169,39 @@ def build_parser() -> argparse.ArgumentParser:
         help="Authorize overwriting existing destination files.",
     )
 
+    # 5. license (System E developer-side offline ECDSA P-256 workflow)
+    lic_parser = subparsers.add_parser(
+        "license",
+        help="Generate ECDSA keys, sign, or verify System E offline licenses.",
+    )
+    lic_sub = lic_parser.add_subparsers(dest="license_command", help="License actions")
+
+    lic_keygen = lic_sub.add_parser("keygen", help="Generate ECDSA P-256 keypair.")
+    lic_keygen.add_argument("--private-out", type=Path, required=True)
+    lic_keygen.add_argument("--public-out", type=Path, required=True)
+    lic_keygen.add_argument("--overwrite", action="store_true", default=False)
+
+    lic_sign = lic_sub.add_parser("sign", help="Sign a System E license payload.")
+    lic_sign.add_argument("--private-key", type=Path, required=True)
+    lic_sign.add_argument("--public-key", type=Path, default=None)
+    lic_sign.add_argument("--package-name", type=str, required=True)
+    lic_sign.add_argument("--cert-sha256", type=str, required=True)
+    lic_sign.add_argument("--out", type=Path, required=True)
+    lic_sign.add_argument("--license-id", type=str, default=None)
+    lic_sign.add_argument("--valid-days", type=int, default=365)
+    lic_sign.add_argument("--expires-at", type=str, default=None)
+    lic_sign.add_argument(
+        "--features", type=str, default="runtime_defense,native_protection"
+    )
+    lic_sign.add_argument("--development-mode", action="store_true", default=False)
+    lic_sign.add_argument("--overwrite", action="store_true", default=False)
+
+    lic_ver = lic_sub.add_parser("verify", help="Verify a System E signed license.")
+    lic_ver.add_argument("--license", type=Path, required=True)
+    lic_ver.add_argument("--public-key", type=Path, required=True)
+    lic_ver.add_argument("--package-name", type=str, default=None)
+    lic_ver.add_argument("--cert-sha256", type=str, default=None)
+
     return parser
 
 
@@ -491,6 +524,18 @@ def cmd_protect(
             f"  - JNI Protection (Sys C4)    : {result.verification_report.jni_verification_status}"
         )
         print(
+            f"  - 16 KB Page-Size (Sys C5)   : {result.verification_report.page_size_16k_status}"
+        )
+        print(
+            f"  - Native Integrity (Sys C6)  : {result.verification_report.native_integrity_status}"
+        )
+        print(
+            f"  - Runtime Defense (Sys D)    : {result.verification_report.runtime_defense_status}"
+        )
+        print(
+            f"  - Licensing (Sys E)          : {result.verification_report.licensing_status}"
+        )
+        print(
             f"  - Protection Tier            : {result.verification_report.protection_tier}"
         )
         print(
@@ -649,6 +694,85 @@ def cmd_verify(
     return policy.command_exit_code
 
 
+def cmd_license(parsed_args: argparse.Namespace) -> int:
+    """Handle `appshield license` subcommands offline."""
+    from appshield.licensing import (
+        LicensingError,
+        generate_ecdsa_keypair,
+        normalize_public_key_b64,
+        sign_license,
+        verify_signed_license_text,
+    )
+
+    sub = getattr(parsed_args, "license_command", None)
+    if not sub:
+        print("Usage: appshield license {keygen,sign,verify}", file=sys.stderr)
+        return 2
+    try:
+        if sub == "keygen":
+            priv, pub, key_id = generate_ecdsa_keypair(
+                parsed_args.private_out,
+                parsed_args.public_out,
+                overwrite=parsed_args.overwrite,
+            )
+            print(f"Generated ECDSA P-256 keypair (key_id={key_id}):")
+            print(f"  Private key (keep offline): {priv}")
+            print(f"  Public key  (embed in APK): {pub}")
+            return 0
+        if sub == "sign":
+            if parsed_args.out.exists() and not parsed_args.overwrite:
+                print(
+                    f"Overwrite Protection Error: '{parsed_args.out}' exists (pass --overwrite).",
+                    file=sys.stderr,
+                )
+                return 1
+            features = tuple(
+                f.strip() for f in parsed_args.features.split(",") if f.strip()
+            )
+            env = sign_license(
+                private_key_path=parsed_args.private_key,
+                public_key_path=parsed_args.public_key,
+                package_name=parsed_args.package_name,
+                expected_cert_sha256=parsed_args.cert_sha256,
+                enabled_features=features,
+                license_id=parsed_args.license_id,
+                valid_days=parsed_args.valid_days,
+                expires_at=parsed_args.expires_at,
+                development_mode=parsed_args.development_mode,
+            )
+            parsed_args.out.parent.mkdir(parents=True, exist_ok=True)
+            parsed_args.out.write_text(env.to_json(indent=2), encoding="utf-8")
+            print(
+                f"Signed license '{env.claims.license_id}' (key_id={env.key_id}, "
+                f"expires={env.claims.expires_at}) -> '{parsed_args.out}'"
+            )
+            return 0
+        if sub == "verify":
+            raw_lic = parsed_args.license.read_text(encoding="utf-8")
+            pub_b64 = normalize_public_key_b64(
+                parsed_args.public_key.read_text(encoding="utf-8")
+            )
+            status, claims, reasons = verify_signed_license_text(
+                raw_lic,
+                public_key_b64=pub_b64,
+                expected_package_name=parsed_args.package_name,
+                expected_cert_sha256=parsed_args.cert_sha256,
+            )
+            print(f"License Status: {status}")
+            if claims is not None:
+                print(f"  License ID  : {claims.license_id}")
+                print(f"  Package     : {claims.package_name}")
+                print(f"  Expires At  : {claims.expires_at}")
+                print(f"  Features    : {', '.join(claims.enabled_features)}")
+            for reason in reasons:
+                print(f"  Note        : {reason}")
+            return 0 if status in ("VALID", "DEVELOPMENT_VALID") else 1
+    except (LicensingError, OSError) as exc:
+        print(f"Licensing Error: {exc}", file=sys.stderr)
+        return 1
+    return 2
+
+
 def main(args: list[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = build_parser()
@@ -682,6 +806,8 @@ def main(args: list[str] | None = None) -> int:
             output_path=parsed_args.output,
             overwrite=parsed_args.overwrite,
         )
+    elif parsed_args.command == "license":
+        return cmd_license(parsed_args)
 
     return 0
 

@@ -276,6 +276,140 @@ class VerificationReport:
         return "INCOMPLETE"
 
     @property
+    def page_size_16k_status(self) -> str:
+        """System C5 16 KB page-size compliance status separate from 4 KB zipalign."""
+        np_enabled = bool(self.artifact.get("native_protection_enabled", False))
+        chk = next(
+            (c for c in self.objective_checks if c.check_id == "CHK-NAT-16K"), None
+        )
+        if not np_enabled and (chk is None or chk.status == "SKIPPED"):
+            return "DISABLED"
+        if chk is None:
+            return "NOT_RUN"
+        if chk.status == "SKIPPED":
+            return "SKIPPED"
+        return str(chk.details.get("compliance_status", chk.status))
+
+    @property
+    def is_native_integrity_verified(self) -> bool:
+        """Whether System C6 native integrity manifest & APK verification passed CHK-NAT-INT."""
+        if not self.is_verified_protected:
+            return False
+        if not bool(self.artifact.get("native_protection_enabled", False)):
+            return False
+        return any(
+            c.check_id == "CHK-NAT-INT"
+            and c.status == "PASS"
+            and c.outcome == "VERIFIED"
+            for c in self.objective_checks
+        )
+
+    @property
+    def native_integrity_status(self) -> str:
+        """System C6 native runtime integrity status separate from C3/C4/C5."""
+        np_enabled = bool(self.artifact.get("native_protection_enabled", False))
+        chk = next(
+            (c for c in self.objective_checks if c.check_id == "CHK-NAT-INT"), None
+        )
+        if not np_enabled and (chk is None or chk.status == "SKIPPED"):
+            return "DISABLED"
+        if self.is_native_integrity_verified:
+            return "VERIFIED"
+        if chk is None:
+            return "MISSING_EVIDENCE"
+        if chk.status == "SKIPPED":
+            return (
+                "DISCOVERY_ONLY"
+                if not self.artifact.get("native_integrity_required", False)
+                else "MISSING_EVIDENCE"
+            )
+        if chk.status == "INCONCLUSIVE":
+            return "INCONCLUSIVE"
+        if chk.status == "FAIL":
+            return "FAILED"
+        return "INCOMPLETE"
+
+    @property
+    def is_runtime_defense_verified(self) -> bool:
+        """Whether System D runtime defense artifact & trust-anchor check CHK-RTD-01 passed."""
+        if not self.is_verified_protected:
+            return False
+        if not bool(self.artifact.get("runtime_defense_enabled", False)):
+            return False
+        return any(
+            c.check_id == "CHK-RTD-01" and c.status == "PASS"
+            for c in self.objective_checks
+        )
+
+    @property
+    def runtime_defense_status(self) -> str:
+        """System D runtime defense status separate from Systems A, B, and C."""
+        rd_enabled = bool(self.artifact.get("runtime_defense_enabled", False))
+        chk = next(
+            (c for c in self.objective_checks if c.check_id == "CHK-RTD-01"), None
+        )
+        if not rd_enabled and (chk is None or chk.status == "SKIPPED"):
+            return "DISABLED"
+        if chk is None:
+            return "MISSING_EVIDENCE"
+        if chk.status == "PASS":
+            return str(
+                chk.details.get("rtd_status", "ARTIFACT_VERIFIED_RUNTIME_NOT_EXECUTED")
+            )
+        if chk.status == "INCONCLUSIVE":
+            return "INCONCLUSIVE"
+        if chk.status == "FAIL":
+            return "FAILED"
+        return "SKIPPED"
+
+    @property
+    def is_licensing_verified(self) -> bool:
+        """Whether System E asymmetric licensing artifact check CHK-LIC-01 passed."""
+        if not self.is_verified_protected:
+            return False
+        if not bool(self.artifact.get("licensing_enabled", False)):
+            return False
+        return any(
+            c.check_id == "CHK-LIC-01" and c.status == "PASS"
+            for c in self.objective_checks
+        )
+
+    @property
+    def is_authenticity_verified(self) -> bool:
+        """Whether System E anti-repackaging & identity binding check CHK-AUTH-01 passed."""
+        if not self.is_verified_protected:
+            return False
+        if not bool(self.artifact.get("licensing_enabled", False)):
+            return False
+        return any(
+            c.check_id == "CHK-AUTH-01" and c.status == "PASS"
+            for c in self.objective_checks
+        )
+
+    @property
+    def licensing_status(self) -> str:
+        """System E licensing & authenticity status separate from Systems A–D."""
+        lic_enabled = bool(self.artifact.get("licensing_enabled", False))
+        chk = next(
+            (c for c in self.objective_checks if c.check_id == "CHK-LIC-01"), None
+        )
+        if not lic_enabled and (chk is None or chk.status == "SKIPPED"):
+            return "DISABLED"
+        if chk is None:
+            return "MISSING_EVIDENCE"
+        if chk.status == "PASS":
+            return (
+                "ARTIFACT_AND_RUNTIME_VERIFIED"
+                if bool(chk.details.get("runtime_executed", False))
+                else "ARTIFACT_VERIFIED_RUNTIME_NOT_EXECUTED"
+            )
+        if chk.status == "INCONCLUSIVE":
+            return "INCONCLUSIVE"
+        if chk.status == "FAIL":
+            return "FAILED"
+        return "SKIPPED"
+
+    @property
     def protection_tier(self) -> str:
         """Explicit protection tier distinguishing R8 baseline vs full Vault + R8."""
         if self.is_verified_protected and self.is_vault_protected:
@@ -320,6 +454,18 @@ class VerificationReport:
             "jni_required", False
         ):
             static_mandatory.add("CHK-JNI-01")
+        if self.artifact.get("native_protection_enabled", False) and self.artifact.get(
+            "native_integrity_required", False
+        ):
+            static_mandatory.add("CHK-NAT-INT")
+        if self.artifact.get("native_protection_enabled", False) and self.artifact.get(
+            "native_16k_required", False
+        ):
+            static_mandatory.add("CHK-NAT-16K")
+        if self.artifact.get("runtime_defense_enabled", False) and self.artifact.get(
+            "runtime_defense_required", False
+        ):
+            static_mandatory.add("CHK-RTD-01")
 
         if any(c.status == "INCONCLUSIVE" for c in self.objective_checks):
             return "REJECTED (Inconclusive Check Evidence)"
@@ -330,6 +476,7 @@ class VerificationReport:
                 or (cid == "CHK-VLT-01" and checks_by_id[cid].outcome != "VERIFIED")
                 or (cid == "CHK-NAT-01" and checks_by_id[cid].outcome != "VERIFIED")
                 or (cid == "CHK-JNI-01" and checks_by_id[cid].outcome != "VERIFIED")
+                or (cid == "CHK-NAT-INT" and checks_by_id[cid].outcome != "VERIFIED")
             )
             for cid in static_mandatory
         ):
@@ -393,6 +540,14 @@ class VerificationReport:
             "native_verification_status": self.native_verification_status,
             "is_jni_verified": self.is_jni_verified,
             "jni_verification_status": self.jni_verification_status,
+            "page_size_16k_status": self.page_size_16k_status,
+            "is_native_integrity_verified": self.is_native_integrity_verified,
+            "native_integrity_status": self.native_integrity_status,
+            "is_runtime_defense_verified": self.is_runtime_defense_verified,
+            "runtime_defense_status": self.runtime_defense_status,
+            "is_licensing_verified": self.is_licensing_verified,
+            "is_authenticity_verified": self.is_authenticity_verified,
+            "licensing_status": self.licensing_status,
             "protection_tier": self.protection_tier,
             "is_verified_protected": self.is_verified_protected,
             "verification_status": self.verification_status,
@@ -1456,6 +1611,7 @@ class VerificationEngine:
         mapping_summary: R8MappingSummary | None = None,
         transform_expected: bool = False,
         concat_fragments: list[str] | None = None,
+        excluded_structural_targets: set[str] | frozenset[str] | None = None,
     ) -> ObjectiveCheckResult:
         """
         CHK-VLT-01: System B Data Protection Policy, Coverage, Redacted Diagnostics,
@@ -2153,11 +2309,15 @@ class VerificationEngine:
 
         leaks: list[dict[str, Any]] = []
         for idx, target in enumerate(non_empty_targets):
+            if excluded_structural_targets and target in excluded_structural_targets:
+                continue
             target_mutf8 = encode_mutf8(target)
             target_fp = hashlib.sha256(
                 f"{idx}:{target}".encode("utf-8", errors="surrogatepass")
             ).hexdigest()[:12]
-            exact_hit = any(raw == target_mutf8 for raw in non_descriptor_raw)
+            exact_hit = len(target_mutf8) >= 2 and any(
+                raw == target_mutf8 for raw in non_descriptor_raw
+            )
             bytecode_hit = target_mutf8 in const_string_set
             fragment_hit = len(target_mutf8) >= 4 and any(
                 target_mutf8 in raw for raw in non_descriptor_raw
@@ -2557,17 +2717,6 @@ class VerificationEngine:
                     failures.append(
                         f"{lib.abi}/{lib.name}: no JNI_OnLoad or Java_* exports preserved in .dynsym"
                     )
-                if not has_jni_onload and dex_jni_candidates:
-                    missing_static = sorted(
-                        c
-                        for c in dex_jni_candidates
-                        if c not in exports
-                        and not any(e.startswith(f"{c}__") for e in exports)
-                    )
-                    if missing_static:
-                        failures.append(
-                            f"{lib.abi}/{lib.name}: missing static JNI export(s) {missing_static} without JNI_OnLoad"
-                        )
 
             lib_reports.append(
                 {
@@ -2579,6 +2728,26 @@ class VerificationEngine:
                     "has_debug_sections": lib.elf_info.has_debug_sections,
                 }
             )
+
+        if native_protection_config.preserve_jni_exports and dex_jni_candidates:
+            abi_exports_map: dict[str, set[str]] = {}
+            for lib in packaged_libs:
+                if lib.elf_info is not None:
+                    abi_exports_map.setdefault(lib.abi, set()).update(
+                        lib.elf_info.exported_dynamic_symbols
+                    )
+            for abi_name, abi_exps in sorted(abi_exports_map.items()):
+                if "JNI_OnLoad" not in abi_exps:
+                    missing_static = sorted(
+                        c
+                        for c in dex_jni_candidates
+                        if c not in abi_exps
+                        and not any(e.startswith(f"{c}__") for e in abi_exps)
+                    )
+                    if missing_static:
+                        failures.append(
+                            f"{abi_name}: missing static JNI export(s) {missing_static} without JNI_OnLoad"
+                        )
 
         if native_symbols_out is not None and not getattr(
             native_ledger, "retained_symbol_files", ()
@@ -2808,6 +2977,567 @@ class VerificationEngine:
             details=details_dict,
         )
 
+    def check_nat_16k(
+        self,
+        apk_path: Path | None,
+        *,
+        native_protection_config: Any = None,
+        expected_abis: tuple[str, ...] = (),
+        runtime_16k_verified: bool = False,
+        force_evaluate: bool = False,
+    ) -> ObjectiveCheckResult:
+        """
+        CHK-NAT-16K: System C5 16 KB Page-Size Compliance Verification.
+
+        Distinguishes ELF PT_LOAD alignment, PT_GNU_RELRO 16 KB boundary,
+        APK ZIP uncompressed 16 KB entry offset alignment, and 16 KB runtime
+        status. A successful 4 KB check never implies 16 KB compliance.
+        """
+        proves = (
+            "Verifies ELF PT_LOAD p_align >= 16384 and segment congruence, "
+            "PT_GNU_RELRO 16 KB boundary, uncompressed ZIP_STORED .so entries, "
+            "and 16 KB APK ZIP payload offset alignment."
+        )
+        does_not_prove = (
+            "Does not prove 16 KB runtime execution unless an actual 16 KB "
+            "page-size Android emulator/device executed the APK."
+        )
+
+        if native_protection_config is None or not getattr(
+            native_protection_config, "enabled", False
+        ):
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-16K",
+                name="System C5 16 KB Page-Size Compliance",
+                category="native_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Native protection disabled (native_protection.enabled=false).",
+                details={"native_enabled": False, "compliance_status": "DISABLED"},
+            )
+
+        if not getattr(native_protection_config, "verify_16k_compliance", True):
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-16K",
+                name="System C5 16 KB Page-Size Compliance",
+                category="native_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="16 KB compliance verification disabled (verify_16k_compliance=false).",
+                details={"compliance_status": "SKIPPED"},
+            )
+
+        enforce_16k = getattr(native_protection_config, "enforce_16k_alignment", False)
+        if not enforce_16k and not force_evaluate:
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-16K",
+                name="System C5 16 KB Page-Size Compliance",
+                category="native_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=(
+                    "16 KB alignment not enabled (enforce_16k_alignment=false); "
+                    "4 KB zipalign does not imply 16 KB compliance."
+                ),
+                details={
+                    "enforce_16k_alignment": False,
+                    "compliance_status": "NOT_ENABLED_4K_ONLY",
+                },
+                recommendation="Set 'native_protection.enforce_16k_alignment: true' with Build-Tools 35+ to enforce and verify 16 KB alignment.",
+            )
+
+        if apk_path is None or not apk_path.is_file():
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-16K",
+                name="System C5 16 KB Page-Size Compliance",
+                category="native_protection",
+                outcome="FAILED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="APK artifact unavailable for 16 KB inspection.",
+                details={"apk_present": False, "compliance_status": "INCONCLUSIVE"},
+            )
+
+        from appshield.native_page_size import evaluate_16k_compliance
+
+        report_16k = evaluate_16k_compliance(
+            apk_path,
+            expected_abis=expected_abis,
+            runtime_16k_verified=runtime_16k_verified,
+        )
+        details_dict = report_16k.to_dict()
+
+        if report_16k.compliance_status == "INCONCLUSIVE":
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-16K",
+                name="System C5 16 KB Page-Size Compliance",
+                category="native_protection",
+                outcome="FAILED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="; ".join(report_16k.failures)
+                or "16 KB check inconclusive.",
+                details=details_dict,
+            )
+
+        if report_16k.compliance_status in ("INCOMPATIBLE", "PARTIAL_COMPLIANCE"):
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-16K",
+                name="System C5 16 KB Page-Size Compliance",
+                category="native_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=(
+                    f"[{report_16k.compliance_status}] "
+                    + "; ".join(report_16k.failures[:4])
+                ),
+                details=details_dict,
+                recommendation="Link with -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 and align APK with zipalign -P 16.",
+            )
+
+        require_rt = getattr(native_protection_config, "require_16k_runtime", False)
+        if require_rt and not report_16k.runtime_compatibility_verified:
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-16K",
+                name="System C5 16 KB Page-Size Compliance",
+                category="native_protection",
+                outcome="FAILED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=(
+                    "Static ELF, RELRO, and APK ZIP 16 KB alignment passed, "
+                    "but 16 KB runtime execution is NOT VERIFIED (require_16k_runtime=true)."
+                ),
+                details=details_dict,
+                recommendation="Execute APK on a genuine 16 KB page-size Android device or emulator.",
+            )
+
+        rt_label = (
+            "16 KB runtime VERIFIED"
+            if report_16k.runtime_compatibility_verified
+            else "16 KB runtime NOT VERIFIED (no 16 KB device/image)"
+        )
+        return ObjectiveCheckResult(
+            check_id="CHK-NAT-16K",
+            name="System C5 16 KB Page-Size Compliance",
+            category="native_protection",
+            outcome=(
+                "VERIFIED" if report_16k.runtime_compatibility_verified else "HEURISTIC"
+            ),
+            status="PASS",
+            what_it_proves=proves,
+            what_it_does_not_prove=does_not_prove,
+            observed_metric=(
+                f"ELF PT_LOAD=PASS, PT_GNU_RELRO=PASS, APK ZIP 16 KB=PASS across "
+                f"{list(report_16k.abis_inspected)}; {rt_label}."
+            ),
+            details=details_dict,
+        )
+
+    def check_nat_int(
+        self,
+        apk_path: Path | None,
+        *,
+        native_protection_config: Any = None,
+        manifest: Any = None,
+        dex_summary: ApkDexSummary | None = None,
+        native_discovery: Any = None,
+        expected_abis: tuple[str, ...] = (),
+        actual_cert_sha256_override: str | None = None,
+    ) -> ObjectiveCheckResult:
+        """
+        CHK-NAT-INT: System C6 Native Runtime Integrity Foundation Verification.
+
+        Verifies packaged native libraries, GNU Build-IDs, APK signing identity,
+        and staged runtime verifier presence against a strictly validated
+        `NativeIntegrityManifest`. Fails closed on missing/malformed manifests
+        or tampered/replaced/missing `.so` binaries.
+        """
+        proves = (
+            "Verifies native integrity manifest schema, packaged .so SHA-256 hashes, "
+            "sizes, GNU Build-IDs, unexpected library absence, and APK signing certificate identity."
+        )
+        does_not_prove = (
+            "Does not prevent determined client-side binary patching on rooted/compromised "
+            "hardware; provides tamper evidence and pre-install/runtime verification signals."
+        )
+
+        if native_protection_config is None or not getattr(
+            native_protection_config, "enabled", False
+        ):
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-INT",
+                name="System C6 Native Runtime Integrity Foundation",
+                category="native_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Native protection disabled (native_protection.enabled=false).",
+                details={"native_enabled": False},
+            )
+
+        if not getattr(native_protection_config, "enable_native_integrity", True):
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-INT",
+                name="System C6 Native Runtime Integrity Foundation",
+                category="native_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Native integrity disabled (enable_native_integrity=false).",
+                details={"enable_native_integrity": False},
+            )
+
+        if native_protection_config.mode in ("discover", "inspect"):
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-INT",
+                name="System C6 Native Runtime Integrity Foundation",
+                category="native_protection",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=f"Discovery/inspection mode ('mode={native_protection_config.mode}') skips integrity manifest verification.",
+                details={"mode": native_protection_config.mode},
+            )
+
+        if apk_path is None or not apk_path.is_file():
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-INT",
+                name="System C6 Native Runtime Integrity Foundation",
+                category="native_protection",
+                outcome="FAILED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="APK artifact unavailable for native integrity verification.",
+                details={"apk_present": False},
+            )
+
+        if manifest is None:
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-INT",
+                name="System C6 Native Runtime Integrity Foundation",
+                category="native_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Missing native integrity manifest; fail-closed.",
+                details={"manifest_present": False},
+                recommendation="Ensure appshield_native_integrity.json is generated and provided.",
+            )
+
+        from appshield.native_integrity import verify_native_integrity
+
+        prebuilt_names: frozenset[str] = frozenset(
+            pb.name
+            for mod in getattr(native_discovery, "modules", ()) or ()
+            for pb in getattr(mod, "prebuilt_libraries", ()) or ()
+        )
+        res = verify_native_integrity(
+            apk_path=apk_path,
+            manifest=manifest,
+            dex_summary=dex_summary,
+            require_runtime_verifier=bool(
+                getattr(
+                    native_protection_config,
+                    "stage_runtime_integrity_verifier",
+                    False,
+                )
+            ),
+            expected_abis=expected_abis,
+            include_prebuilt_libs=bool(
+                getattr(native_protection_config, "include_prebuilt_libs", True)
+            ),
+            prebuilt_names=prebuilt_names,
+            actual_cert_sha256_override=actual_cert_sha256_override,
+        )
+
+        details_dict = {
+            "verified": res.verified,
+            "tamper_detected": res.tamper_detected,
+            "manifest_valid": res.manifest_valid,
+            "signing_identity_verified": res.signing_identity_verified,
+            "libraries_verified_count": res.libraries_verified_count,
+            "libraries_expected_count": res.libraries_expected_count,
+            "runtime_verifier_present": res.runtime_verifier_present,
+            "status": res.status,
+            "failures": list(res.failures),
+            "warnings": list(res.warnings),
+            **res.details,
+        }
+
+        if not res.verified:
+            return ObjectiveCheckResult(
+                check_id="CHK-NAT-INT",
+                name="System C6 Native Runtime Integrity Foundation",
+                category="native_protection",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="; ".join(res.failures[:4]),
+                details=details_dict,
+                recommendation="Rebuild with AppShield to regenerate a valid integrity manifest and signed APK.",
+            )
+
+        return ObjectiveCheckResult(
+            check_id="CHK-NAT-INT",
+            name="System C6 Native Runtime Integrity Foundation",
+            category="native_protection",
+            outcome="VERIFIED",
+            status="PASS",
+            what_it_proves=proves,
+            what_it_does_not_prove=does_not_prove,
+            observed_metric=(
+                f"Verified {res.libraries_verified_count}/{res.libraries_expected_count} native library "
+                f"SHA-256/Build-ID entries against integrity manifest (signing_verified={res.signing_identity_verified})."
+            ),
+            details=details_dict,
+        )
+
+    def check_rtd_01(
+        self,
+        apk_path: Path | None,
+        *,
+        runtime_defense_config: Any = None,
+        manifest: Any = None,
+        hmac_key: bytes | None = None,
+        dex_summary: ApkDexSummary | None = None,
+        expected_abis: tuple[str, ...] = (),
+        runtime_executed: bool = False,
+    ) -> ObjectiveCheckResult:
+        """
+        CHK-RTD-01: System D Runtime Defense & Integrity Monitoring Verification.
+
+        Verifies authenticated runtime manifest, libappshield_rtd.so + JNI export,
+        DEX runtime classes, AndroidManifest.xml init provider, and signing trust
+        anchor. Never claims runtime execution from DEX presence alone.
+        """
+        proves = (
+            "Verifies System D authenticated runtime manifest HMAC-SHA256, "
+            "libappshield_rtd.so across expected ABIs, AppShieldRuntimeDefense DEX "
+            "presence, AndroidManifest init provider, and signing certificate pin."
+        )
+        does_not_prove = (
+            "Static/packaging verification alone does not prove runtime execution; "
+            "client-side runtime checks can be bypassed by a sufficiently capable attacker."
+        )
+
+        if runtime_defense_config is None or not getattr(
+            runtime_defense_config, "enabled", False
+        ):
+            return ObjectiveCheckResult(
+                check_id="CHK-RTD-01",
+                name="System D Runtime Defense & Integrity Monitoring",
+                category="runtime_defense",
+                outcome="UNSUPPORTED",
+                status="SKIPPED",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Runtime defense disabled (runtime_defense.enabled=false).",
+                details={"runtime_defense_enabled": False},
+            )
+
+        if apk_path is None or not apk_path.is_file():
+            return ObjectiveCheckResult(
+                check_id="CHK-RTD-01",
+                name="System D Runtime Defense & Integrity Monitoring",
+                category="runtime_defense",
+                outcome="FAILED",
+                status="INCONCLUSIVE",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="APK artifact unavailable for System D verification.",
+                details={"apk_present": False},
+            )
+
+        from appshield.runtime_defense import verify_runtime_defense_artifact
+
+        ok, rtd_status, failures, details = verify_runtime_defense_artifact(
+            apk_path=apk_path,
+            dex_summary=dex_summary,
+            runtime_config=runtime_defense_config,
+            manifest=manifest,
+            hmac_key=hmac_key,
+            expected_abis=expected_abis,
+            runtime_executed=runtime_executed,
+        )
+        details["rtd_status"] = rtd_status
+
+        if not ok:
+            return ObjectiveCheckResult(
+                check_id="CHK-RTD-01",
+                name="System D Runtime Defense & Integrity Monitoring",
+                category="runtime_defense",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="; ".join(failures[:4]),
+                details=details,
+                recommendation="Rebuild with System D enabled so libappshield_rtd.so, DEX classes, and authenticated manifest are staged.",
+            )
+
+        return ObjectiveCheckResult(
+            check_id="CHK-RTD-01",
+            name="System D Runtime Defense & Integrity Monitoring",
+            category="runtime_defense",
+            outcome="VERIFIED" if runtime_executed else "HEURISTIC",
+            status="PASS",
+            what_it_proves=proves,
+            what_it_does_not_prove=does_not_prove,
+            observed_metric=(
+                f"System D artifacts verified ({rtd_status}; ABIs={details.get('rtd_library_abis', [])}, "
+                f"manifest_authenticated={details.get('manifest_authenticated')}, "
+                f"runtime_executed={runtime_executed})."
+            ),
+            details=details,
+        )
+
+    def check_lic_auth_01(
+        self,
+        apk_path: Path | None,
+        *,
+        licensing_config: Any = None,
+        dex_summary: ApkDexSummary | None = None,
+        expected_package_name: str | None = None,
+        expected_cert_sha256: str | None = None,
+        runtime_executed: bool = False,
+    ) -> tuple[ObjectiveCheckResult, ObjectiveCheckResult]:
+        """Execute System E checks `CHK-LIC-01` and `CHK-AUTH-01`."""
+        from appshield.config import LicensingConfig
+        from appshield.licensing import verify_licensing_and_authenticity_artifacts
+
+        cfg = (
+            licensing_config
+            if isinstance(licensing_config, LicensingConfig)
+            else LicensingConfig()
+        )
+        if not cfg.enabled:
+            return (
+                ObjectiveCheckResult(
+                    check_id="CHK-LIC-01",
+                    name="System E Asymmetric License Verification",
+                    category="licensing",
+                    outcome="UNSUPPORTED",
+                    status="SKIPPED",
+                    what_it_proves="Licensing verification was skipped because licensing is disabled.",
+                    what_it_does_not_prove="Does not verify license or public-key presence.",
+                    observed_metric="System E licensing disabled.",
+                    details={"enabled": False},
+                ),
+                ObjectiveCheckResult(
+                    check_id="CHK-AUTH-01",
+                    name="System E Anti-Repackaging & Identity Binding",
+                    category="authenticity",
+                    outcome="UNSUPPORTED",
+                    status="SKIPPED",
+                    what_it_proves="Authenticity binding check skipped because licensing is disabled.",
+                    what_it_does_not_prove="Does not verify package/certificate/manifest identity binding.",
+                    observed_metric="System E authenticity disabled.",
+                    details={"enabled": False},
+                ),
+            )
+        if apk_path is None or not apk_path.is_file():
+            return (
+                ObjectiveCheckResult(
+                    check_id="CHK-LIC-01",
+                    name="System E Asymmetric License Verification",
+                    category="licensing",
+                    outcome="VERIFIED",
+                    status="FAIL",
+                    what_it_proves="Licensing artifact verification failed because APK is missing.",
+                    what_it_does_not_prove="No APK artifact was available.",
+                    observed_metric="APK file missing.",
+                    recommendation="Ensure release APK build succeeds before licensing verification.",
+                ),
+                ObjectiveCheckResult(
+                    check_id="CHK-AUTH-01",
+                    name="System E Anti-Repackaging & Identity Binding",
+                    category="authenticity",
+                    outcome="VERIFIED",
+                    status="FAIL",
+                    what_it_proves="Authenticity binding failed because APK is missing.",
+                    what_it_does_not_prove="No APK artifact was available.",
+                    observed_metric="APK file missing.",
+                    recommendation="Ensure release APK build succeeds before authenticity verification.",
+                ),
+            )
+
+        (
+            lic_ok,
+            auth_ok,
+            lic_metric,
+            auth_metric,
+            lic_notes,
+            auth_notes,
+            details,
+        ) = verify_licensing_and_authenticity_artifacts(
+            apk_path=apk_path,
+            dex_summary=dex_summary,
+            licensing_config=cfg,
+            expected_package_name=expected_package_name or cfg.expected_package_name,
+            expected_cert_sha256=expected_cert_sha256
+            or cfg.expected_signing_cert_sha256,
+            apksigner_path=find_apksigner(),
+            runtime_executed=runtime_executed,
+        )
+
+        lic_res = ObjectiveCheckResult(
+            check_id="CHK-LIC-01",
+            name="System E Asymmetric License Verification",
+            category="licensing",
+            outcome="VERIFIED" if runtime_executed else "HEURISTIC",
+            status="PASS" if lic_ok else "FAIL",
+            what_it_proves=(
+                "Packaged ECDSA P-256 public verification key, signed license payload, and "
+                "AppShieldLicenseVerifier DEX class are present and valid."
+                if lic_ok
+                else f"System E license artifact check failed: {'; '.join(lic_notes)}"
+            ),
+            what_it_does_not_prove=(
+                "Static artifact verification does not prove runtime execution or prevent client-side public-key patching."
+            ),
+            observed_metric=lic_metric,
+            recommendation="; ".join(lic_notes) if not lic_ok else None,
+            details=details,
+        )
+        auth_res = ObjectiveCheckResult(
+            check_id="CHK-AUTH-01",
+            name="System E Anti-Repackaging & Identity Binding",
+            category="authenticity",
+            outcome="VERIFIED" if auth_ok else "HEURISTIC",
+            status="PASS" if auth_ok else "FAIL",
+            what_it_proves=(
+                "APK signing certificate, C6 native integrity manifest, and signed license "
+                "package/certificate claims are mutually consistent."
+                if auth_ok
+                else f"System E authenticity binding failed: {'; '.join(auth_notes + lic_notes)}"
+            ),
+            what_it_does_not_prove=(
+                "Does not prevent determined attackers from replacing both the APK public key and signing certificate without external server attestation."
+            ),
+            observed_metric=auth_metric,
+            recommendation="; ".join(auth_notes + lic_notes) if not auth_ok else None,
+            details=details,
+        )
+        return lic_res, auth_res
+
     def run_all_checks(
         self,
         apk_path: Path,
@@ -2831,6 +3561,15 @@ class VerificationEngine:
         native_ledger: Any = None,
         native_symbols_out: Path | None = None,
         jni_discovery: Any = None,
+        native_integrity_manifest: Any = None,
+        runtime_16k_verified: bool = False,
+        runtime_defense_config: Any = None,
+        runtime_defense_manifest: Any = None,
+        runtime_defense_hmac_key: bytes | None = None,
+        runtime_defense_executed: bool = False,
+        licensing_config: Any = None,
+        expected_package_name: str | None = None,
+        licensing_runtime_executed: bool = False,
     ) -> VerificationReport:
         """
         Execute configured empirical verification checks and generate a structured audit report.
@@ -3089,6 +3828,23 @@ class VerificationEngine:
             or transform_expected
             or vault_ledger is not None
         ):
+            vlt_excluded_structural: set[str] = set()
+            if jni_discovery is not None and (
+                (
+                    native_protection_config is not None
+                    and getattr(native_protection_config, "enabled", False)
+                )
+                or (
+                    runtime_defense_config is not None
+                    and getattr(runtime_defense_config, "enabled", False)
+                )
+            ):
+                vlt_excluded_structural = {
+                    str(lc.library_name)
+                    for lc in getattr(jni_discovery, "load_library_calls", ())
+                    if not getattr(lc, "is_dynamic_argument", True)
+                    and getattr(lc, "library_name", None)
+                }
             checks.append(
                 self.check_vlt_01(
                     resolved_apk if resolved_apk.is_file() else None,
@@ -3100,6 +3856,7 @@ class VerificationEngine:
                     mapping_summary=mapping_summary,
                     transform_expected=transform_expected,
                     concat_fragments=concat_fragments,
+                    excluded_structural_targets=vlt_excluded_structural or None,
                 )
                 if verification_enabled
                 else self._build_disabled_check_result(
@@ -3148,12 +3905,12 @@ class VerificationEngine:
             native_required
             and getattr(native_protection_config, "verify_jni_bindings", True)
         )
+        expected_abis_tuple = tuple(
+            getattr(native_ledger, "abis_expected", ())
+            or getattr(native_protection_config, "abis", ())
+            or ()
+        )
         if "CHK-JNI-01" in enabled_check_ids or np_enabled or jni_discovery is not None:
-            expected_abis_tuple = tuple(
-                getattr(native_ledger, "abis_expected", ())
-                or getattr(native_protection_config, "abis", ())
-                or ()
-            )
             checks.append(
                 self.check_jni_01(
                     resolved_apk if resolved_apk.is_file() else None,
@@ -3172,6 +3929,150 @@ class VerificationEngine:
                     jni_required,
                 )
             )
+
+        native_16k_required = bool(
+            native_required
+            and getattr(native_protection_config, "enforce_16k_alignment", False)
+            and getattr(native_protection_config, "verify_16k_compliance", True)
+        )
+        if "CHK-NAT-16K" in enabled_check_ids or native_16k_required:
+            checks.append(
+                self.check_nat_16k(
+                    resolved_apk if resolved_apk.is_file() else None,
+                    native_protection_config=native_protection_config,
+                    expected_abis=expected_abis_tuple,
+                    runtime_16k_verified=runtime_16k_verified,
+                )
+                if verification_enabled
+                else self._build_disabled_check_result(
+                    "CHK-NAT-16K",
+                    "System C5 16 KB Page-Size Compliance",
+                    "native_protection",
+                    "native_16k_compliance",
+                    verification_enabled,
+                    native_16k_required,
+                )
+            )
+
+        native_integrity_required = bool(
+            native_required
+            and getattr(native_protection_config, "enable_native_integrity", True)
+        )
+        if (
+            "CHK-NAT-INT" in enabled_check_ids
+            or native_integrity_required
+            or native_integrity_manifest is not None
+        ):
+            checks.append(
+                self.check_nat_int(
+                    resolved_apk if resolved_apk.is_file() else None,
+                    native_protection_config=native_protection_config,
+                    manifest=native_integrity_manifest,
+                    dex_summary=dex_summary,
+                    native_discovery=native_discovery,
+                    expected_abis=expected_abis_tuple,
+                )
+                if verification_enabled
+                else self._build_disabled_check_result(
+                    "CHK-NAT-INT",
+                    "System C6 Native Runtime Integrity Foundation",
+                    "native_protection",
+                    "native_integrity",
+                    verification_enabled,
+                    native_integrity_required,
+                )
+            )
+
+        rd_enabled = bool(
+            runtime_defense_config is not None and runtime_defense_config.enabled
+        )
+        rd_required = bool(
+            rd_enabled
+            and getattr(runtime_defense_config, "mode", "monitor") == "enforce"
+        )
+        if (
+            "CHK-RTD-01" in enabled_check_ids
+            or rd_enabled
+            or runtime_defense_manifest is not None
+        ):
+            checks.append(
+                self.check_rtd_01(
+                    resolved_apk if resolved_apk.is_file() else None,
+                    runtime_defense_config=runtime_defense_config,
+                    manifest=runtime_defense_manifest,
+                    hmac_key=runtime_defense_hmac_key,
+                    dex_summary=dex_summary,
+                    expected_abis=expected_abis_tuple,
+                    runtime_executed=runtime_defense_executed,
+                )
+                if verification_enabled
+                else self._build_disabled_check_result(
+                    "CHK-RTD-01",
+                    "System D Runtime Defense & Integrity Monitoring",
+                    "runtime_defense",
+                    "runtime_defense",
+                    verification_enabled,
+                    rd_required,
+                )
+            )
+
+        lic_enabled = bool(licensing_config is not None and licensing_config.enabled)
+        lic_required = bool(
+            lic_enabled and getattr(licensing_config, "mode", "enforce") == "enforce"
+        )
+        if (
+            "CHK-LIC-01" in enabled_check_ids
+            or "CHK-AUTH-01" in enabled_check_ids
+            or lic_enabled
+        ):
+            expected_cert_for_auth: str | None = None
+            if (
+                signing_config is not None
+                and signing_config.enabled
+                and signing_config.keystore_path is not None
+            ):
+                try:
+                    from appshield.signing import (
+                        SigningError,
+                        extract_keystore_cert_sha256,
+                    )
+
+                    expected_cert_for_auth = extract_keystore_cert_sha256(
+                        signing_config
+                    )
+                except (SigningError, OSError):
+                    expected_cert_for_auth = None
+            if verification_enabled:
+                lic_chk, auth_chk = self.check_lic_auth_01(
+                    resolved_apk if resolved_apk.is_file() else None,
+                    licensing_config=licensing_config,
+                    dex_summary=dex_summary,
+                    expected_package_name=expected_package_name,
+                    expected_cert_sha256=expected_cert_for_auth,
+                    runtime_executed=licensing_runtime_executed,
+                )
+                checks.extend([lic_chk, auth_chk])
+            else:
+                checks.append(
+                    self._build_disabled_check_result(
+                        "CHK-LIC-01",
+                        "System E Asymmetric License Verification",
+                        "licensing",
+                        "licensing",
+                        verification_enabled,
+                        lic_required,
+                    )
+                )
+                checks.append(
+                    self._build_disabled_check_result(
+                        "CHK-AUTH-01",
+                        "System E Anti-Repackaging & Identity Binding",
+                        "authenticity",
+                        "authenticity",
+                        verification_enabled,
+                        lic_required,
+                    )
+                )
 
         summary_counts: dict[str, int] = {
             "total_checks": len(checks),
@@ -3203,13 +4104,23 @@ class VerificationEngine:
             mandatory_ids.add("CHK-NAT-01")
         if jni_required:
             mandatory_ids.add("CHK-JNI-01")
+        if native_integrity_required:
+            mandatory_ids.add("CHK-NAT-INT")
+        if native_16k_required:
+            mandatory_ids.add("CHK-NAT-16K")
+        if rd_required:
+            mandatory_ids.add("CHK-RTD-01")
+        if lic_required:
+            mandatory_ids.add("CHK-LIC-01")
+            mandatory_ids.add("CHK-AUTH-01")
 
         mandatory_all_pass = all(
             any(
                 c.check_id == req_id
                 and c.status == "PASS"
                 and (
-                    req_id not in ("CHK-VLT-01", "CHK-NAT-01", "CHK-JNI-01")
+                    req_id
+                    not in ("CHK-VLT-01", "CHK-NAT-01", "CHK-JNI-01", "CHK-NAT-INT")
                     or c.outcome == "VERIFIED"
                 )
                 for c in checks
@@ -3256,6 +4167,12 @@ class VerificationEngine:
             "native_protection_enabled": np_enabled,
             "native_required": native_required,
             "jni_required": jni_required,
+            "native_16k_required": native_16k_required,
+            "native_integrity_required": native_integrity_required,
+            "runtime_defense_enabled": rd_enabled,
+            "runtime_defense_required": rd_required,
+            "licensing_enabled": lic_enabled,
+            "licensing_required": lic_required,
             "mapping_sha256": mapping_sha256,
         }
         if effective_build_id:
@@ -3326,6 +4243,10 @@ def format_report_terminal(report: VerificationReport) -> str:
             f"Vault Protection (System B): {report.vault_verification_status}",
             f"Native Protection (Sys C)  : {report.native_verification_status}",
             f"JNI Protection (Sys C4)    : {report.jni_verification_status}",
+            f"16 KB Page-Size (Sys C5)   : {report.page_size_16k_status}",
+            f"Native Integrity (Sys C6)  : {report.native_integrity_status}",
+            f"Runtime Defense (Sys D)    : {report.runtime_defense_status}",
+            f"Licensing (Sys E)          : {report.licensing_status}",
             f"Protection Tier            : {report.protection_tier}",
             f"Protected Release Verified : {'YES' if report.is_verified_protected else 'NO'}",
             f"Android Installation Ready : {report.installation_readiness_status}",
@@ -3355,6 +4276,10 @@ def format_report_markdown(report: VerificationReport) -> str:
         f"- **Vault Protection**: `{report.vault_verification_status}` (`is_vault_protected={report.is_vault_protected}`)",
         f"- **Native Protection**: `{report.native_verification_status}` (`is_native_verified={report.is_native_verified}`)",
         f"- **JNI Protection**: `{report.jni_verification_status}` (`is_jni_verified={report.is_jni_verified}`)",
+        f"- **16 KB Page-Size (Sys C5)**: `{report.page_size_16k_status}`",
+        f"- **Native Integrity (Sys C6)**: `{report.native_integrity_status}` (`is_native_integrity_verified={report.is_native_integrity_verified}`)",
+        f"- **Runtime Defense (Sys D)**: `{report.runtime_defense_status}` (`is_runtime_defense_verified={report.is_runtime_defense_verified}`)",
+        f"- **Licensing & Authenticity (Sys E)**: `{report.licensing_status}` (`is_licensing_verified={report.is_licensing_verified}`, `is_authenticity_verified={report.is_authenticity_verified}`)",
         f"- **Protection Tier**: `{report.protection_tier}`",
         f"- **Verified Protected**: `{'Yes' if report.is_verified_protected else 'No'}`",
         f"- **Installation Ready**: `{report.installation_readiness_status}`",

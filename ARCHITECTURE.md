@@ -180,10 +180,10 @@ Post-protection verification replaces subjective marketing scores with empirical
 
 ---
 
-## 10. System C Architecture & Foundations *(C0–C4 Implemented Within Verified Scope; C5–C6 Pending)*
+## 10. System C Architecture & Foundations *(C0–C6 Implemented Within Verified Scope)*
 
 > [!NOTE]
-> System C extends AppShield beyond System A (R8/APK orchestration & verification) and System B (pre-R8 AES-256-GCM ASM bytecode string Vault) into C/C++ native code, `.so` ELF shared libraries, and JNI boundaries. **C1–C4 (offline discovery, toolchain diagnostics, defensive ELF32/ELF64 parser, C3 symbol visibility/export control, `--native-symbols-out`, `CHK-NAT-01`, and C4 JNI discovery/R8 compatibility/`CHK-JNI-01`) are implemented and verified on `native_jni_sample` (`arm64-v8a` + `x86_64` build/ELF + `Pixel_7` `x86_64` ART); C5–C6 (16 KB full compliance and runtime self-integrity) remain pending.**
+> System C extends AppShield beyond System A (R8/APK orchestration & verification) and System B (pre-R8 AES-256-GCM ASM bytecode string Vault) into C/C++ native code, `.so` ELF shared libraries, and JNI boundaries. **C1–C6 are implemented and verified within their documented scopes on `native_jni_sample` (`arm64-v8a` + `x86_64` build/ELF/16 KB static+ZIP/integrity manifest + `Pixel_7` `x86_64` 4 KB ART runtime). Genuine 16 KB page-size runtime (`google_apis_playstore_ps16k` image not installed) and physical ARM64 runtime remain NOT VERIFIED.**
 
 ### 10.1 Installed Environment Reality *(Offline Audit + Provisioned NDK Baseline)*
 - **Present Locally**: Temurin OpenJDK `17.0.21+9`, Gradle `8.2`, cached AGP `8.2.2`, Android SDK (`platforms;android-34`, `android-36`, `android-36.1`), Build-Tools `34.0.0` & `36.0.0`, `platform-tools` `37.0.1`, Emulator `37.2.13` with `Pixel_7` AVD (`x86_64` Android `37.0` API 37), plus provisioned **NDK r30 (`30.0.16248370`)** (`clang 21.0.0`, `ld.lld`, `llvm-readelf`, `llvm-objdump`, `llvm-nm`, `llvm-strip`, `ndk-build`) and **CMake `3.22.1`** (`ninja 1.10.2`).
@@ -195,4 +195,69 @@ Post-protection verification replaces subjective marketing scores with empirical
 2. **C2 — Native Build & Runtime Validation *(Verified Within Scope)***: Verified offline AGP `8.2.2` / Gradle `8.2` + NDK r30 (`30.0.16248370`) + CMake `3.22.1` builds on `native_jni_sample`, dual-ABI (`arm64-v8a` + `x86_64`) ELF parity vs `llvm-readelf`/`llvm-nm`, and live `Pixel_7` `x86_64` API 37 JNI execution.
 3. **C3 — Native Symbol Visibility & Export Control *(Implemented & Verified)***: `appshield/native_protection.py` injects `-fvisibility=hidden`, `-fvisibility-inlines-hidden`, `-ffile-prefix-map`, `-Wl,--exclude-libs,ALL`, and `--version-script` via AGP `androidComponents.finalizeDsl` + `CMAKE_PROJECT_INCLUDE` on included modules only; retains unstripped private `.so`s via `--native-symbols-out` outside `dist/`; and enforces `CHK-NAT-01` (verifying internal `.symtab` symbols are absent from `.dynsym`, JNI exports survive, and debug sections are stripped). **Security Boundary**: C3 restricts `.dynsym` exports and strips debug metadata—it does NOT provide anti-Frida, anti-debugging, anti-tampering, `.rodata` string encryption, or control-flow obfuscation.
 4. **C4 — JNI Protection & Compatibility *(Implemented & Verified)***: `appshield/jni_protection.py` + `appshield/dex.py` (`proto_ids` descriptor extraction) correlate Java `native` / Kotlin `external fun` declarations (including overloaded, escaped `_1`/`_00024`, nested `$` inner classes, multi-package/multi-module, and `System.loadLibrary`), C/C++ static `Java_*` exports, `JNI_OnLoad`/`JNI_OnUnload`, and `FindClass` + `JNINativeMethod` + `RegisterNatives` records; stage targeted R8 keep rules (`appshield_jni_keep.pro`) via `finalizeDsl` without disabling R8; and enforce `CHK-JNI-01` (verifying compiled DEX `ACC_NATIVE` descriptors, R8 `mapping.txt` preservation, static `.dynsym` exports, dynamic `RegisterNatives` signatures + `JNI_OnLoad`, and `System.loadLibrary` targets across all ABIs). **Limitations**: Arbitrary macro/computed C++ `FindClass`/`RegisterNatives` and `dlsym` patterns are flagged as incomplete coverage (`fail_on_unsupported_jni`), never claimed as complete; physical ARM64 runtime remains untested.
-5. **C5–C6 *(Pending)***: 16 KB ELF + RELRO + AGP 8.5.1+ ZIP compliance and future optional native runtime self-integrity checks remain unimplemented.
+5. **C5 — 16 KB Page-Size Compliance *(Static & Packaging Verified; Runtime NOT VERIFIED)***: `appshield/native_page_size.py` + `appshield/signing.py` (`zipalign -P 16` via Build-Tools `36.0.0`) + `appshield/native_protection.py` (`-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384`) + `CHK-NAT-16K` verify ELF `PT_LOAD` `p_align >= 16384` & congruence, `PT_GNU_RELRO` 16 KB end boundary (`0x14000` on `arm64-v8a` verified vs `llvm-readelf -l`), and uncompressed `ZIP_STORED` 16 KB APK payload offsets (`0x4000`, `0x14000`), while explicitly keeping 4 KB alignment separate and reporting 16 KB runtime as `NOT VERIFIED` when no 16 KB image/device is present.
+6. **C6 — Native Runtime Integrity Foundation *(Implemented & Tamper-Verified)***: `appshield/native_integrity.py` + `CHK-NAT-INT` generate deterministic, strictly validated `appshield_native_integrity.json` manifests (`schema_version="1.0"`, library SHA-256, sizes, GNU Build-IDs, `apksigner --print-certs` signing cert SHA-256) and stage non-destructive `NativeIntegrityVerifier.java` (`PackageManager` signing cert + `/proc/self/maps`) + `appshield_native_integrity.cpp` (`dl_iterate_phdr`). Detects mutated, injected, missing `.so` files and signing cert mismatches; does NOT claim unbypassable anti-tamper, anti-Frida, or anti-debugging.
+
+---
+
+## 11. System D Architecture — Android Runtime Defense & Integrity Monitoring *(Implemented & Emulator-Verified Within Scope)*
+
+> [!NOTE]
+> System D upgrades C6's uncompiled verifier stub into an authenticated, auto-initialized, non-destructive runtime defense layer (`appshield/runtime_defense.py`, `RuntimeDefenseConfig`, `libappshield_rtd.so`, `AppShieldRuntimeDefense.java`, `AppShieldRuntimeInitProvider.java`, `CHK-RTD-01`).
+
+### 11.1 Authenticated Trust-Anchor & Staged Runtime Components
+- **Per-Build Authenticated Manifest (`appshield_runtime_manifest.json`)**: `AuthenticatedRuntimeManifest` binds `package_name`, `expected_cert_sha256` (extracted pre-build from the keystore via `keytool -list -v` in `appshield/signing.py`), `expected_libraries`, `expected_abis`, and a 32-byte per-build `HMAC-SHA256` tag. The HMAC key is XOR-split into two byte-array shares (`share_a`, `share_b`) inside `AppShieldRuntimeDefense.java`.
+- **Auto-Initialization & R8 Preservation**: `AppShieldRuntimeInitProvider` (`ContentProvider`) is injected into the staged `AndroidManifest.xml` and executed automatically at process startup before `MainActivity`. `appshield/jni_protection.py` preserves `com.appshield.runtime.**` in `appshield_jni_keep.pro`.
+- **Compiled Native Probe (`libappshield_rtd.so`)**: `appshield_runtime_defense.cpp` is compiled via CMake `add_library(appshield_rtd SHARED ...)` and linked with `-llog` and `--version-script` (`Java_com_appshield_runtime_*` JNI exports).
+
+### 11.2 Runtime Signal Checks & Structured Verdict
+- **`RTD-SIG-01`**: Compares runtime `PackageManager` signing certificate SHA-256 against the pinned certificate (`VERIFIED` vs `TAMPER_DETECTED`).
+- **`RTD-NAT-01`**: Verifies `libappshield_rtd.so` availability via `/proc/self/maps` and `dl_iterate_phdr` (`rtd_mapped` + `base.apk` backing for `extractNativeLibs=false` 16 KB builds).
+- **`RTD-DBG-01`**: Multi-signal debugger detection (`Debug.isDebuggerConnected()`, `Debug.waitingForDebugger()`, `FLAG_DEBUGGABLE`, `/proc/self/status` `TracerPid`).
+- **`RTD-INS-01`**: Multi-signal instrumentation/environment scan (`dl_iterate_phdr` suspicious library names, `/data/local/tmp/` or `/sdcard/` mappings, `PT_NOTE` count, `/proc/self/task/*/comm` suspicious thread names, `LD_PRELOAD`).
+- **Status Escalation**: Aggregates into `VERIFIED`, `SUSPICIOUS`, `TAMPER_DETECTED`, `INCONCLUSIVE`, `UNSUPPORTED`, or `CHECK_FAILED` (`duration_ms = 322` ms on `Pixel_7` cold start, `38` ms on re-signed tamper check).
+
+### 11.3 Security Boundaries & Honest Limitations
+- **Bypassable Client-Side Trust**: Because the XOR-split HMAC shares reside inside APK bytecode, a determined attacker with root/Frida or APK repackaging skills who patches `AppShieldRuntimeDefense` or extracts both shares can bypass client-side checks.
+- **Unverified Targets**: Live Frida hooking (`frida-server` absent), physical ARM64 hardware runtime, and 16 KB guest kernel runtime (`ps16k` image absent) remain **NOT VERIFIED**.
+
+---
+
+## 12. System E Architecture — Anti-Repackaging, Asymmetric Licensing & Application Authenticity *(Implemented & Emulator-Verified Within Scope)*
+
+> [!NOTE]
+> System E eliminates reliance on APK-embedded symmetric HMAC secrets for licensing by introducing offline ECDSA P-256 (`SHA256withECDSA`) signed licenses (`appshield/licensing.py`, `LicensingConfig`, `ServerAuthorizationConfig`, `AppShieldLicenseVerifier.java`, `appshield license`, `CHK-LIC-01`, `CHK-AUTH-01`).
+
+### 12.1 E1 Audit — Why APK-Embedded HMAC/XOR Secrets Are Weak
+- **Symmetric Key Recovery**: HMAC-SHA256 requires the same 32-byte key for both signing and verification. Splitting that key via XOR (`share_a ^ share_b`) inside `AppShieldRuntimeDefense.java` only adds trivial obfuscation; any attacker inspecting the APK DEX or memory can recover both shares, compute the exact HMAC key, and forge arbitrary manifests.
+- **Asymmetric Fix**: System E signs licenses offline with an **ECDSA P-256 (`secp256r1`) private key** kept strictly outside the APK, fixtures, source code, and tests. Only the X.509 SPKI public key (`appshield_license_pubkey.b64`) is embedded in the APK.
+
+### 12.2 Signed License Format & Strict Parsing (`schema_version = "1.0"`)
+- **Envelope**: `schema_version`, `algorithm` (`"SHA256withECDSA"`), `key_id` (16-hex SHA-256 prefix of SPKI public key), `payload_b64` (base64url canonical JSON), and `signature_b64` (base64url DER ECDSA signature over `payload_b64` ASCII bytes—avoiding JSON re-serialization ambiguity).
+- **Claims**: `schema_version`, `license_id`, `package_name`, `expected_cert_sha256`, `issued_at`, `expires_at`, `enabled_features`, `device_binding_policy` (`"none"` default; no PII/hardware fingerprinting), and `development_mode`.
+- **Strict Parsing**: Python (`strict_json_loads`) and Java (`StrictJsonParser`) reject duplicate JSON keys, trailing tokens, missing/unexpected fields, and unsupported schemas before granting any feature.
+- **Developer CLI Workflow**: `appshield license keygen`, `appshield license sign`, and `appshield license verify` run 100% offline via OpenJDK 17 `java.security` (`secp256r1` supported on Android API 21–37).
+
+### 12.3 Anti-Repackaging, Runtime Enforcement & Optional Server Authorization
+- **Pipeline Checks**: `CHK-LIC-01` (public key, signed license, `AppShieldLicenseVerifier` DEX class) and `CHK-AUTH-01` (cross-binding APK signing cert, C6 native integrity manifest, and license claims), keeping static artifact verification separate from runtime execution.
+- **Runtime States (`RTD-LIC-01` + `APPSHIELD_LIC`)**: `VALID`, `DEVELOPMENT_VALID`, `EXPIRED`, `INVALID_SIGNATURE`, `MALFORMED`, `MISSING`, `PACKAGE_MISMATCH`, `CERT_MISMATCH`, `MANIFEST_MISMATCH`, `SERVER_UNAVAILABLE`, `UNSUPPORTED`, `INCONCLUSIVE`. Never grants `features_granted` on failure and never crashes the app.
+- **Optional Server Authorization (`ServerAuthorizationConfig`)**: Disabled by default (`enabled: false`), zero network calls during offline builds, no hardcoded endpoints/credentials, no automatic APK/mapping/PII uploads, and safe `SERVER_UNAVAILABLE` handling when unreachable. Optional Google Play Integrity is documented as an unimplemented hook point (`play_integrity_enabled`) and is **NOT VERIFIED**.
+
+### 12.4 Known Weaknesses & Bypasses
+- **Public-Key Replacement**: If an attacker unpacks the APK, replaces both `PUBLIC_KEY_B64` / `appshield_license_pubkey.b64` and `EXPECTED_CERT_SHA256`, re-signs with their own key, and signs a forged license with their own ECDSA private key, client-only verification cannot detect the replacement without external server attestation (e.g., Play Integrity / backend verification).
+- **Unverified Scenarios**: Live server-unavailable runtime (`SERVER_UNAVAILABLE`), live Frida hooking, physical ARM64 runtime, and 16 KB kernel runtime remain **NOT VERIFIED**.
+
+---
+
+## 13. System F Architecture — Independent Adversarial Security & Bypass Lab *(Completed Within Tested Scope)*
+
+- **Independent Attack Lab (`appshield/attack_lab.py`)**: Executes external binary/ELF/DEX/APK verification (`llvm-readelf`, `llvm-nm`, `dexdump`, `apksigner`, `zipalign`) in disposable workspaces without relying on `audit_report.json` self-validation.
+- **Audit Report**: Full matrix, findings (`FND-SYS-E-01` `HIGH`, `FND-SYS-D-01` `MEDIUM`, `FND-SYS-C6-01` `LOW`, `FND-ENV-01` `INFORMATIONAL`), and live `Pixel_7` runtime evidence are recorded in [SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md](file:///C:/Users/Lappy%20House/.gemini/antigravity-ide/scratch/appshield/docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md).
+
+---
+
+## 14. System G — Remediation, Clean Install & Release Readiness *(READY WITH DOCUMENTED LIMITATIONS)*
+
+- **G2 Remediation (`FND-SYS-C6-01`)**: `AppShieldRuntimeDefense.checkLoadedLibraries` scans packaged `lib/<abi>/*.so` in `base.apk` via `ZipFile`, detecting unloaded injected/removed `.so` libraries at runtime (`G2_INJECTED_SO_RUN` -> `RTD-NAT-01="TAMPER_DETECTED"` in `37 ms`).
+- **G1 External Trust Contract**: Documented optional `server_authorization` & Play Integrity architecture (`NOT IMPLEMENTED`); retained `FND-SYS-E-01` (`HIGH`) honestly.
+- **Readiness Report**: [FINAL_PRODUCTION_READINESS_AUDIT.md](file:///C:/Users/Lappy%20House/.gemini/antigravity-ide/scratch/appshield/docs/FINAL_PRODUCTION_READINESS_AUDIT.md).

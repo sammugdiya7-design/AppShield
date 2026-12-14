@@ -78,6 +78,11 @@ OPTIONAL_VERIFICATION_CHECKS: tuple[str, ...] = (
     "vault_verification",
     "native_verification",
     "jni_verification",
+    "native_16k_compliance",
+    "native_integrity",
+    "runtime_defense",
+    "licensing",
+    "authenticity",
 )
 
 CHECK_KEY_TO_ID: dict[str, str] = {
@@ -91,11 +96,18 @@ CHECK_KEY_TO_ID: dict[str, str] = {
     "vault_verification": "CHK-VLT-01",
     "native_verification": "CHK-NAT-01",
     "jni_verification": "CHK-JNI-01",
+    "native_16k_compliance": "CHK-NAT-16K",
+    "native_integrity": "CHK-NAT-INT",
+    "runtime_defense": "CHK-RTD-01",
+    "licensing": "CHK-LIC-01",
+    "authenticity": "CHK-AUTH-01",
 }
 
 SUPPORTED_SELECTION_MODES: tuple[str, ...] = ("explicit", "all_app_classes")
 SUPPORTED_CONCAT_MODES: tuple[str, ...] = ("desugar", "exclude", "fail")
 SUPPORTED_NATIVE_MODES: tuple[str, ...] = ("discover", "inspect", "compile", "protect")
+SUPPORTED_RUNTIME_DEFENSE_MODES: tuple[str, ...] = ("monitor", "enforce")
+SUPPORTED_LICENSING_MODES: tuple[str, ...] = ("enforce", "monitor", "development")
 NATIVE_EXPORT_SYMBOL_REGEX = re.compile(r"^[A-Za-z_][A-Za-z0-9_*?]*$")
 SUPPORTED_ANDROID_ABIS: tuple[str, ...] = (
     "arm64-v8a",
@@ -529,6 +541,11 @@ ALLOWED_NATIVE_PROTECTION_KEYS: frozenset[str] = frozenset(
         "preserve_jni_r8_compatibility",
         "verify_jni_bindings",
         "fail_on_unsupported_jni",
+        "enforce_16k_alignment",
+        "verify_16k_compliance",
+        "require_16k_runtime",
+        "enable_native_integrity",
+        "stage_runtime_integrity_verifier",
     }
 )
 
@@ -564,6 +581,11 @@ class NativeProtectionConfig:
     preserve_jni_r8_compatibility: bool = True
     verify_jni_bindings: bool = True
     fail_on_unsupported_jni: bool = True
+    enforce_16k_alignment: bool = False
+    verify_16k_compliance: bool = True
+    require_16k_runtime: bool = False
+    enable_native_integrity: bool = True
+    stage_runtime_integrity_verifier: bool = False
 
 
 def validate_native_protection_invariants(
@@ -634,6 +656,11 @@ def validate_native_protection_config(
         ("preserve_jni_r8_compatibility", True),
         ("verify_jni_bindings", True),
         ("fail_on_unsupported_jni", True),
+        ("enforce_16k_alignment", False),
+        ("verify_16k_compliance", True),
+        ("require_16k_runtime", False),
+        ("enable_native_integrity", True),
+        ("stage_runtime_integrity_verifier", False),
     ):
         raw_bool = raw_np.get(key, default)
         if not isinstance(raw_bool, bool):
@@ -726,6 +753,370 @@ def validate_native_protection_config(
         preserve_jni_exports=bool_values["preserve_jni_exports"],
         allowed_exports=allowed_exports,
         disallow_unexpected_exports=bool_values["disallow_unexpected_exports"],
+        preserve_jni_r8_compatibility=bool_values["preserve_jni_r8_compatibility"],
+        verify_jni_bindings=bool_values["verify_jni_bindings"],
+        fail_on_unsupported_jni=bool_values["fail_on_unsupported_jni"],
+        enforce_16k_alignment=bool_values["enforce_16k_alignment"],
+        verify_16k_compliance=bool_values["verify_16k_compliance"],
+        require_16k_runtime=bool_values["require_16k_runtime"],
+        enable_native_integrity=bool_values["enable_native_integrity"],
+        stage_runtime_integrity_verifier=bool_values[
+            "stage_runtime_integrity_verifier"
+        ],
+    )
+
+
+ALLOWED_RUNTIME_DEFENSE_KEYS: frozenset[str] = frozenset(
+    {
+        "enabled",
+        "mode",
+        "verify_native_integrity",
+        "detect_debugger",
+        "detect_instrumentation",
+        "detect_environment_tampering",
+        "auto_init_provider",
+        "fail_on_missing_trust_anchor",
+        "allowed_unexpected_libraries",
+        "expected_signing_cert_sha256",
+    }
+)
+
+
+@dataclass
+class RuntimeDefenseConfig:
+    """
+    System D Android Runtime Defense & Integrity Monitoring configuration.
+
+    Disabled by default (`enabled: false`). When enabled in `monitor` or
+    `enforce` mode, stages an HMAC-authenticated runtime manifest, native
+    C++ (`libappshield_rtd.so`) + Java (`AppShieldRuntimeDefense`) runtime
+    checks, and an optional startup `ContentProvider` (`auto_init_provider`).
+    """
+
+    enabled: bool = False
+    mode: str = "monitor"
+    verify_native_integrity: bool = True
+    detect_debugger: bool = True
+    detect_instrumentation: bool = True
+    detect_environment_tampering: bool = True
+    auto_init_provider: bool = True
+    fail_on_missing_trust_anchor: bool = True
+    allowed_unexpected_libraries: list[str] = field(default_factory=list)
+    expected_signing_cert_sha256: str | None = None
+
+
+def validate_runtime_defense_config(raw_rd: Any) -> RuntimeDefenseConfig:
+    """Validate and parse the optional `runtime_defense` configuration section."""
+    if raw_rd is None:
+        return RuntimeDefenseConfig()
+    if not isinstance(raw_rd, dict):
+        raise ConfigValidationError("'runtime_defense' section must be a dictionary.")
+
+    unknown_keys = sorted(set(raw_rd.keys()) - ALLOWED_RUNTIME_DEFENSE_KEYS)
+    if unknown_keys:
+        raise ConfigValidationError(
+            f"Unknown key(s) in 'runtime_defense': {', '.join(unknown_keys)}. "
+            f"Supported keys: {', '.join(sorted(ALLOWED_RUNTIME_DEFENSE_KEYS))}."
+        )
+
+    bool_values: dict[str, bool] = {}
+    for key, default in (
+        ("enabled", False),
+        ("verify_native_integrity", True),
+        ("detect_debugger", True),
+        ("detect_instrumentation", True),
+        ("detect_environment_tampering", True),
+        ("auto_init_provider", True),
+        ("fail_on_missing_trust_anchor", True),
+    ):
+        val = raw_rd.get(key, default)
+        if not isinstance(val, bool):
+            raise ConfigValidationError(f"'runtime_defense.{key}' must be a boolean.")
+        bool_values[key] = val
+
+    raw_mode = raw_rd.get("mode", "monitor")
+    if not isinstance(raw_mode, str) or raw_mode not in SUPPORTED_RUNTIME_DEFENSE_MODES:
+        supported = ", ".join(SUPPORTED_RUNTIME_DEFENSE_MODES)
+        raise ConfigValidationError(
+            f"Invalid 'runtime_defense.mode': '{raw_mode}'. Supported modes: {supported}."
+        )
+
+    allowed_libs = _validate_string_list_field(
+        raw_rd.get("allowed_unexpected_libraries"),
+        "runtime_defense.allowed_unexpected_libraries",
+        reject_duplicates=True,
+    )
+
+    raw_cert = raw_rd.get("expected_signing_cert_sha256")
+    cert_sha: str | None = None
+    if raw_cert is not None:
+        if not isinstance(raw_cert, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{64}", raw_cert.strip()
+        ):
+            raise ConfigValidationError(
+                "'runtime_defense.expected_signing_cert_sha256' must be a 64-character hex SHA-256."
+            )
+        cert_sha = raw_cert.strip().lower()
+
+    return RuntimeDefenseConfig(
+        enabled=bool_values["enabled"],
+        mode=raw_mode,
+        verify_native_integrity=bool_values["verify_native_integrity"],
+        detect_debugger=bool_values["detect_debugger"],
+        detect_instrumentation=bool_values["detect_instrumentation"],
+        detect_environment_tampering=bool_values["detect_environment_tampering"],
+        auto_init_provider=bool_values["auto_init_provider"],
+        fail_on_missing_trust_anchor=bool_values["fail_on_missing_trust_anchor"],
+        allowed_unexpected_libraries=allowed_libs,
+        expected_signing_cert_sha256=cert_sha,
+    )
+
+
+ALLOWED_SERVER_AUTH_KEYS: frozenset[str] = frozenset(
+    {
+        "enabled",
+        "endpoint_url",
+        "pin_sha256",
+        "timeout_ms",
+        "offline_grace_seconds",
+        "fail_open",
+        "play_integrity_enabled",
+    }
+)
+
+ALLOWED_LICENSING_KEYS: frozenset[str] = frozenset(
+    {
+        "enabled",
+        "mode",
+        "license_path",
+        "public_key_path",
+        "require_license",
+        "verify_package_name",
+        "verify_signing_cert",
+        "verify_native_manifest",
+        "expected_package_name",
+        "expected_signing_cert_sha256",
+        "server_authorization",
+    }
+)
+
+
+@dataclass
+class ServerAuthorizationConfig:
+    """
+    System E optional server-side license authorization configuration.
+    Disabled by default (`enabled: false`). No network calls occur during
+    offline protection, and no hardcoded production endpoints or secrets exist.
+    """
+
+    enabled: bool = False
+    endpoint_url: str | None = None
+    pin_sha256: str | None = None
+    timeout_ms: int = 3000
+    offline_grace_seconds: int = 0
+    fail_open: bool = False
+    play_integrity_enabled: bool = False
+
+
+@dataclass
+class LicensingConfig:
+    """
+    System E Android Anti-Repackaging & Asymmetric License Verification config.
+    Disabled by default (`enabled: false`). Only embeds the public verification
+    key; private keys are never embedded in the APK.
+    """
+
+    enabled: bool = False
+    mode: str = "enforce"
+    license_path: Path | None = None
+    public_key_path: Path | None = None
+    require_license: bool = True
+    verify_package_name: bool = True
+    verify_signing_cert: bool = True
+    verify_native_manifest: bool = True
+    expected_package_name: str | None = None
+    expected_signing_cert_sha256: str | None = None
+    server_authorization: ServerAuthorizationConfig = field(
+        default_factory=ServerAuthorizationConfig
+    )
+
+
+def validate_server_authorization_config(raw_sa: Any) -> ServerAuthorizationConfig:
+    """Validate optional `licensing.server_authorization` configuration."""
+    if raw_sa is None:
+        return ServerAuthorizationConfig()
+    if not isinstance(raw_sa, dict):
+        raise ConfigValidationError(
+            "'licensing.server_authorization' must be a dictionary."
+        )
+    unknown = sorted(set(raw_sa.keys()) - ALLOWED_SERVER_AUTH_KEYS)
+    if unknown:
+        raise ConfigValidationError(
+            f"Unknown key(s) in 'licensing.server_authorization': {', '.join(unknown)}."
+        )
+
+    enabled = raw_sa.get("enabled", False)
+    fail_open = raw_sa.get("fail_open", False)
+    play_integrity = raw_sa.get("play_integrity_enabled", False)
+    for name, val in (
+        ("enabled", enabled),
+        ("fail_open", fail_open),
+        ("play_integrity_enabled", play_integrity),
+    ):
+        if not isinstance(val, bool):
+            raise ConfigValidationError(
+                f"'licensing.server_authorization.{name}' must be a boolean."
+            )
+
+    raw_url = raw_sa.get("endpoint_url")
+    endpoint_url: str | None = None
+    if raw_url is not None:
+        if not isinstance(raw_url, str) or not raw_url.startswith(
+            ("https://", "http://127.0.0.1")
+        ):
+            raise ConfigValidationError(
+                "'licensing.server_authorization.endpoint_url' must be an https:// URL (or http://127.0.0.1 for local testing)."
+            )
+        endpoint_url = raw_url.strip()
+
+    if enabled and not endpoint_url:
+        raise ConfigValidationError(
+            "'licensing.server_authorization.endpoint_url' is required when server_authorization.enabled is true."
+        )
+
+    raw_pin = raw_sa.get("pin_sha256")
+    pin_sha256: str | None = None
+    if raw_pin is not None:
+        if not isinstance(raw_pin, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{64}", raw_pin.strip()
+        ):
+            raise ConfigValidationError(
+                "'licensing.server_authorization.pin_sha256' must be a 64-char hex SHA-256."
+            )
+        pin_sha256 = raw_pin.strip().lower()
+
+    timeout_ms = raw_sa.get("timeout_ms", 3000)
+    if (
+        isinstance(timeout_ms, bool)
+        or not isinstance(timeout_ms, int)
+        or not (100 <= timeout_ms <= 30000)
+    ):
+        raise ConfigValidationError(
+            "'licensing.server_authorization.timeout_ms' must be an integer between 100 and 30000."
+        )
+
+    grace = raw_sa.get("offline_grace_seconds", 0)
+    if isinstance(grace, bool) or not isinstance(grace, int) or grace < 0:
+        raise ConfigValidationError(
+            "'licensing.server_authorization.offline_grace_seconds' must be a non-negative integer."
+        )
+
+    return ServerAuthorizationConfig(
+        enabled=enabled,
+        endpoint_url=endpoint_url,
+        pin_sha256=pin_sha256,
+        timeout_ms=timeout_ms,
+        offline_grace_seconds=grace,
+        fail_open=fail_open,
+        play_integrity_enabled=play_integrity,
+    )
+
+
+def validate_licensing_config(
+    raw_lic: Any, *, base_dir: Path | None = None
+) -> LicensingConfig:
+    """Validate and parse the optional `licensing` System E configuration section."""
+    if raw_lic is None:
+        return LicensingConfig()
+    if not isinstance(raw_lic, dict):
+        raise ConfigValidationError("'licensing' section must be a dictionary.")
+
+    unknown = sorted(set(raw_lic.keys()) - ALLOWED_LICENSING_KEYS)
+    if unknown:
+        raise ConfigValidationError(
+            f"Unknown key(s) in 'licensing': {', '.join(unknown)}. "
+            f"Supported keys: {', '.join(sorted(ALLOWED_LICENSING_KEYS))}."
+        )
+
+    bool_values: dict[str, bool] = {}
+    for key, default in (
+        ("enabled", False),
+        ("require_license", True),
+        ("verify_package_name", True),
+        ("verify_signing_cert", True),
+        ("verify_native_manifest", True),
+    ):
+        val = raw_lic.get(key, default)
+        if not isinstance(val, bool):
+            raise ConfigValidationError(f"'licensing.{key}' must be a boolean.")
+        bool_values[key] = val
+
+    raw_mode = raw_lic.get("mode", "enforce")
+    if not isinstance(raw_mode, str) or raw_mode not in SUPPORTED_LICENSING_MODES:
+        supported = ", ".join(SUPPORTED_LICENSING_MODES)
+        raise ConfigValidationError(
+            f"Invalid 'licensing.mode': '{raw_mode}'. Supported modes: {supported}."
+        )
+
+    def _resolve_opt_path(key: str) -> Path | None:
+        raw_p = raw_lic.get(key)
+        if raw_p is None:
+            return None
+        if not isinstance(raw_p, str) or not raw_p.strip():
+            raise ConfigValidationError(
+                f"'licensing.{key}' must be a non-empty path string."
+            )
+        cand = Path(raw_p.strip())
+        return (
+            (base_dir / cand).resolve()
+            if (base_dir is not None and not cand.is_absolute())
+            else cand.resolve()
+        )
+
+    license_path = _resolve_opt_path("license_path")
+    public_key_path = _resolve_opt_path("public_key_path")
+
+    if bool_values["enabled"] and public_key_path is None:
+        raise ConfigValidationError(
+            "'licensing.public_key_path' is required when 'licensing.enabled' is true."
+        )
+
+    raw_pkg = raw_lic.get("expected_package_name")
+    expected_pkg: str | None = None
+    if raw_pkg is not None:
+        if not isinstance(raw_pkg, str) or not raw_pkg.strip():
+            raise ConfigValidationError(
+                "'licensing.expected_package_name' must be a non-empty string."
+            )
+        expected_pkg = raw_pkg.strip()
+
+    raw_cert = raw_lic.get("expected_signing_cert_sha256")
+    cert_sha: str | None = None
+    if raw_cert is not None:
+        if not isinstance(raw_cert, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{64}", raw_cert.strip()
+        ):
+            raise ConfigValidationError(
+                "'licensing.expected_signing_cert_sha256' must be a 64-character hex SHA-256."
+            )
+        cert_sha = raw_cert.strip().lower()
+
+    server_auth = validate_server_authorization_config(
+        raw_lic.get("server_authorization")
+    )
+
+    return LicensingConfig(
+        enabled=bool_values["enabled"],
+        mode=raw_mode,
+        license_path=license_path,
+        public_key_path=public_key_path,
+        require_license=bool_values["require_license"],
+        verify_package_name=bool_values["verify_package_name"],
+        verify_signing_cert=bool_values["verify_signing_cert"],
+        verify_native_manifest=bool_values["verify_native_manifest"],
+        expected_package_name=expected_pkg,
+        expected_signing_cert_sha256=cert_sha,
+        server_authorization=server_auth,
     )
 
 
@@ -835,6 +1226,8 @@ class AppShieldConfig:
     native_protection: NativeProtectionConfig = field(
         default_factory=NativeProtectionConfig
     )
+    runtime_defense: RuntimeDefenseConfig = field(default_factory=RuntimeDefenseConfig)
+    licensing: LicensingConfig = field(default_factory=LicensingConfig)
     config_source: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -920,6 +1313,48 @@ class AppShieldConfig:
                 "preserve_jni_r8_compatibility": self.native_protection.preserve_jni_r8_compatibility,
                 "verify_jni_bindings": self.native_protection.verify_jni_bindings,
                 "fail_on_unsupported_jni": self.native_protection.fail_on_unsupported_jni,
+                "enforce_16k_alignment": self.native_protection.enforce_16k_alignment,
+                "verify_16k_compliance": self.native_protection.verify_16k_compliance,
+                "require_16k_runtime": self.native_protection.require_16k_runtime,
+                "enable_native_integrity": self.native_protection.enable_native_integrity,
+                "stage_runtime_integrity_verifier": self.native_protection.stage_runtime_integrity_verifier,
+            },
+            "runtime_defense": {
+                "enabled": self.runtime_defense.enabled,
+                "mode": self.runtime_defense.mode,
+                "verify_native_integrity": self.runtime_defense.verify_native_integrity,
+                "detect_debugger": self.runtime_defense.detect_debugger,
+                "detect_instrumentation": self.runtime_defense.detect_instrumentation,
+                "detect_environment_tampering": self.runtime_defense.detect_environment_tampering,
+                "auto_init_provider": self.runtime_defense.auto_init_provider,
+                "fail_on_missing_trust_anchor": self.runtime_defense.fail_on_missing_trust_anchor,
+                "allowed_unexpected_libraries": self.runtime_defense.allowed_unexpected_libraries,
+                "expected_signing_cert_sha256": self.runtime_defense.expected_signing_cert_sha256,
+            },
+            "licensing": {
+                "enabled": self.licensing.enabled,
+                "mode": self.licensing.mode,
+                "license_path": str(self.licensing.license_path)
+                if self.licensing.license_path
+                else None,
+                "public_key_path": str(self.licensing.public_key_path)
+                if self.licensing.public_key_path
+                else None,
+                "require_license": self.licensing.require_license,
+                "verify_package_name": self.licensing.verify_package_name,
+                "verify_signing_cert": self.licensing.verify_signing_cert,
+                "verify_native_manifest": self.licensing.verify_native_manifest,
+                "expected_package_name": self.licensing.expected_package_name,
+                "expected_signing_cert_sha256": self.licensing.expected_signing_cert_sha256,
+                "server_authorization": {
+                    "enabled": self.licensing.server_authorization.enabled,
+                    "endpoint_url": self.licensing.server_authorization.endpoint_url,
+                    "pin_sha256": self.licensing.server_authorization.pin_sha256,
+                    "timeout_ms": self.licensing.server_authorization.timeout_ms,
+                    "offline_grace_seconds": self.licensing.server_authorization.offline_grace_seconds,
+                    "fail_open": self.licensing.server_authorization.fail_open,
+                    "play_integrity_enabled": self.licensing.server_authorization.play_integrity_enabled,
+                },
             },
         }
 
@@ -1213,6 +1648,17 @@ def validate_and_parse_config(
         base_dir=base_dir,
     )
 
+    # 8. System D Runtime Defense configuration (optional, disabled by default)
+    runtime_defense_config = validate_runtime_defense_config(
+        raw_data.get("runtime_defense")
+    )
+
+    # 9. System E Licensing & Authenticity configuration (optional, disabled by default)
+    licensing_config = validate_licensing_config(
+        raw_data.get("licensing"),
+        base_dir=base_dir,
+    )
+
     return AppShieldConfig(
         version=version,
         project_name=project_name,
@@ -1223,6 +1669,8 @@ def validate_and_parse_config(
         verification=verification_config,
         data_protection=data_protection_config,
         native_protection=native_protection_config,
+        runtime_defense=runtime_defense_config,
+        licensing=licensing_config,
         config_source=source_path,
     )
 
