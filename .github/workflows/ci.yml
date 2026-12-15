@@ -49,8 +49,9 @@ jobs:
           curl -fsSL "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.8.20/kotlin-stdlib-1.8.20.jar" -o "${kt_dest}/kotlin-stdlib-1.8.20.jar"
           curl -fsSL "https://services.gradle.org/distributions/gradle-8.2-bin.zip" -o /tmp/gradle-8.2-bin.zip
           unzip -q /tmp/gradle-8.2-bin.zip -d "$HOME/.gradle"
-          mkdir -p /tmp/gradle_warmup
+          mkdir -p /tmp/gradle_warmup/src/main/java
           printf 'plugins { id "java" }\ndependencies { compileOnly gradleApi() }\n' > /tmp/gradle_warmup/build.gradle
+          printf 'import org.gradle.api.DefaultTask;\npublic class Warmup {}\n' > /tmp/gradle_warmup/src/main/java/Warmup.java
           "$HOME/.gradle/gradle-8.2/bin/gradle" --no-daemon -p /tmp/gradle_warmup classes >/dev/null
 
       - name: Install dependencies
