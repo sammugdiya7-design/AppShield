@@ -11,7 +11,10 @@
 ## Reporting a Vulnerability
 
 > [!IMPORTANT]
-> **Owner Action Required Before Public Release**: No private security contact email or GitHub Security Advisory channel is configured in this repository yet. The repository owner must designate a private vulnerability reporting address (or enable GitHub Private Vulnerability Reporting) before publishing `0.1.0`.
+> **Private Vulnerability Reporting Enabled**: Please report security vulnerabilities privately through GitHub Security Advisories at:
+> https://github.com/sammugdiya7-design/AppShield/security/advisories/new
+>
+> Do **not** open public GitHub issues for undisclosed security vulnerabilities.
 
 When reporting a vulnerability, please include:
 1. AppShield version (`appshield --version`) and host OS / JDK / Android SDK / NDK versions.
