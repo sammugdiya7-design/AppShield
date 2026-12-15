@@ -89,11 +89,10 @@ See [docs/EXAMPLES.md](docs/EXAMPLES.md) for a complete end-to-end walkthrough a
 
 ## Android Compatibility
 
-- **Supported**: Android Gradle Projects (`gradlew` or system `gradle` `8.2+`) with AGP `8.2.2`, `minifyEnabled true`, and release APK tasks (`assembleRelease`). Verified across single-module Java, multi-module `:app`+`:core_lib`+`:shared_jvm`, Groovy DSL, Kotlin DSL (Java sources), dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake projects, and combined Systems A–E single-APK builds.
+- **Supported**: Android Gradle Projects (`gradlew` or system `gradle` `8.2+`) with AGP `8.2.2`, `minifyEnabled true`, and release APK tasks (`assembleRelease`). Verified across single-module Java, Kotlin `.kt` (`1.9.22`), multi-module `:app`+`:core_lib`+`:shared_jvm`, Groovy DSL, Kotlin DSL, dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake projects, and combined Systems A–E single-APK builds.
 - **Explicit Exclusions**: `exclude_modules` and `exclude_packages` preserve third-party and excluded module ownership.
 - **Unsupported / Unverified**:
   - Android App Bundles (`bundle*` / `.aab`), `debug` tasks, and standalone precompiled APKs without Gradle source context.
-  - Offline Gradle compilation of `.kt` Kotlin application sources when `org.jetbrains.kotlin:kotlin-gradle-plugin` is absent from the local Gradle cache.
   - Physical ARM64 hardware runtime and genuine 16 KB guest kernel (`ps16k`) runtime execution.
 
 ---

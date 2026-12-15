@@ -16,5 +16,6 @@ All notable changes to AppShield are documented in this file.
 - **System F & G (Adversarial Lab & Remediation)**: Independent `appshield/attack_lab.py` framework, `RTD-NAT-01` `ZipFile` `lib/<abi>/*.so` injection check, and comprehensive audit reports under `docs/`.
 
 ### Known Limitations
-- Physical ARM64 hardware runtime, 16 KB guest kernel (`ps16k`) runtime, offline `.kt` Gradle compilation (without cached `kotlin-gradle-plugin`), live Frida hooking, JADX audit, hosted production backend deployment, and live Google Play Integrity integration remain unverified or unimplemented.
+- Physical ARM64 hardware runtime, 16 KB guest kernel (`ps16k`) runtime, live Frida hooking, JADX audit, hosted production backend deployment, live Google Play Integrity integration, FR-022 numeric/TEE vaulting, FR-030 (iOS), and FR-031 (Windows) remain unverified or unimplemented.
+- Kotlin `.kt` (`1.9.22`) compilation is verified offline after initial `--allow-network-dependencies` cache warm-up.
 - Client-only public-key replacement (`FND-SYS-E-01`, `HIGH`) remains possible without an externally deployed trusted authorization server / Play Integrity.

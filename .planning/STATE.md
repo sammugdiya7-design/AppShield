@@ -22,8 +22,8 @@ See: `MEMORY.md` (root operational memory) and `.planning/PROJECT.md` (updated 2
 ## Current Position
 
 Phase: 4 of 7 (Android Systems A–H + Part 1–3 Final Delivery Complete Within Verified Scope; Phases 5–6 iOS/Windows Deferred)  
-Plan: Final Delivery Part 3 (FR-021 profiles, FR-023 encrypted asset vault, ECDSA reference server & evidence provenance, fresh `dist/` + SHA256SUMS)  
-Status: Systems A–F, FR-021 (`--profile standard|enhanced|maximum`), FR-023 (`vault_assets` AES-256-GCM), `ReferenceAuthorizationServer` (`appshield/server_auth.py`), and portable `.evidence.json` provenance implemented and verified; live combined A–E + valid/tampered license gating verified on `Pixel_7` (`x86_64`, API 37). Outstanding v1.0 blockers: `FND-SYS-E-01` (`HIGH`) / `FND-SYS-D-01` (`MEDIUM`) require hosted production backend + live Play Integrity, offline `.kt` compilation (uncached `kotlin-gradle-plugin`), physical ARM64 runtime, 16 KB `ps16k` runtime, live Frida resistance, and `SECURITY.md` owner contact email.  
+Plan: Final Requirement Closure (`475 passed`, `86%` coverage; FR-021, FR-023 live-verified, Kotlin `1.9.22` `.kt` verified offline & live)  
+Status: Systems A–F, FR-021 (`--profile standard|enhanced|maximum`), FR-023 (`vault_assets` AES-256-GCM + live `Pixel_7` `openAsset` decryption & `FileNotFoundException` handling), `ReferenceAuthorizationServer` (`appshield/server_auth.py`), portable `.evidence.json` provenance, and Kotlin `1.9.22` `.kt` protection (cached via `--allow-network-dependencies`, then `--offline` + live `Pixel_7`) verified. Outstanding v1.0 blockers: `FND-SYS-E-01` (`HIGH`) / `FND-SYS-D-01` (`MEDIUM`) require hosted TLS 1.3 backend + live Play Integrity, physical ARM64 runtime, 16 KB `ps16k` runtime, live Frida resistance, FR-022 numeric/TEE scope, FR-030 (iOS), FR-031 (Windows), and `SECURITY.md` owner contact email.  
 Last activity: 2026-12-15 — Completed Final Delivery Parts 1–3 implementation, Android validation, and release artifact preparation.
 
 Progress: [████████░░] 75%
