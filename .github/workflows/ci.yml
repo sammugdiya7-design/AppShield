@@ -50,12 +50,8 @@ jobs:
           curl -fsSL "https://services.gradle.org/distributions/gradle-8.2-bin.zip" -o /tmp/gradle-8.2-bin.zip
           unzip -q /tmp/gradle-8.2-bin.zip -d "$HOME/.gradle"
           mkdir -p /tmp/gradle_warmup
-          printf 'plugins { id "java" }\n' > /tmp/gradle_warmup/build.gradle
-          "$HOME/.gradle/gradle-8.2/bin/gradle" --no-daemon -p /tmp/gradle_warmup help >/dev/null
-          mkdir -p "$HOME/.gradle/caches/8.2/generated-gradle-jars"
-          if ! ls "$HOME/.gradle/caches/"*/generated-gradle-jars/gradle-api-*.jar >/dev/null 2>&1; then
-            cp "$HOME/.gradle/gradle-8.2/lib/gradle-core-api-8.2.jar" "$HOME/.gradle/caches/8.2/generated-gradle-jars/gradle-api-8.2.jar"
-          fi
+          printf 'plugins { id "java" }\ndependencies { compileOnly gradleApi() }\n' > /tmp/gradle_warmup/build.gradle
+          "$HOME/.gradle/gradle-8.2/bin/gradle" --no-daemon -p /tmp/gradle_warmup classes >/dev/null
 
       - name: Install dependencies
         run: |
