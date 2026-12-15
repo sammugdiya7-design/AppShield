@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import time
 import warnings
 import zipfile
@@ -627,7 +628,8 @@ class TestPhaseA1SourceIntegrityAndPipelineOrder:
         assert sandbox.integrity_violation is not None
         assert not sandbox.staging_dir.exists()
         notes = getattr(exc_info.value, "__notes__", [])
-        assert any("Source integrity violation" in n for n in notes)
+        if sys.version_info >= (3, 11):
+            assert any("Source integrity violation" in n for n in notes)
         assert any("Source integrity violation" in str(w.message) for w in caught)
 
     def test_failed_gradle_path_runs_source_integrity_and_surfaces_violation(

@@ -352,6 +352,7 @@ def test_missing_jdk17_or_cache_raises_data_protection_error(
     monkeypatch.setenv("PATH", str(empty_dir))
     with (
         patch("pathlib.Path.home", return_value=empty_dir),
+        patch("appshield.vault_engine._probe_jdk_home", return_value=None),
         pytest.raises(DataProtectionError, match="JDK 17\\+"),
     ):
         find_jdk17_toolchain()

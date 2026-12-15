@@ -28,6 +28,20 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: "pip"
 
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Populate OW2 ASM 9.2 JARs in Gradle cache
+        run: |
+          for art in asm asm-commons asm-tree asm-analysis asm-util; do
+            dest="$HOME/.gradle/caches/modules-2/files-2.1/org.ow2.asm/${art}/9.2/maven"
+            mkdir -p "$dest"
+            curl -fsSL "https://repo1.maven.org/maven2/org/ow2/asm/${art}/9.2/${art}-9.2.jar" -o "${dest}/${art}-9.2.jar"
+          done
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
