@@ -568,6 +568,7 @@ class TestSigningEdgeCases:
     def test_find_tools_path_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ANDROID_HOME", raising=False)
         monkeypatch.delenv("ANDROID_SDK_ROOT", raising=False)
+        monkeypatch.delenv("JAVA_HOME", raising=False)
         monkeypatch.setattr("shutil.which", lambda x: f"/bin/{x}")
         assert find_zipalign() == Path("/bin/zipalign").resolve()
         assert find_apksigner() == Path("/bin/apksigner").resolve()

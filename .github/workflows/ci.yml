@@ -34,13 +34,28 @@ jobs:
           java-version: "17"
           distribution: "temurin"
 
-      - name: Populate OW2 ASM 9.2 JARs in Gradle cache
+      - name: Populate OW2 ASM 9.2, AGP API, Kotlin stdlib, and Gradle 8.2 caches
         run: |
           for art in asm asm-commons asm-tree asm-analysis asm-util; do
             dest="$HOME/.gradle/caches/modules-2/files-2.1/org.ow2.asm/${art}/9.2/maven"
             mkdir -p "$dest"
             curl -fsSL "https://repo1.maven.org/maven2/org/ow2/asm/${art}/9.2/${art}-9.2.jar" -o "${dest}/${art}-9.2.jar"
           done
+          agp_dest="$HOME/.gradle/caches/modules-2/files-2.1/com.android.tools.build/gradle-api/8.2.2/maven"
+          mkdir -p "$agp_dest"
+          curl -fsSL "https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle-api/8.2.2/gradle-api-8.2.2.jar" -o "${agp_dest}/gradle-api-8.2.2.jar"
+          kt_dest="$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/1.8.20/maven"
+          mkdir -p "$kt_dest"
+          curl -fsSL "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.8.20/kotlin-stdlib-1.8.20.jar" -o "${kt_dest}/kotlin-stdlib-1.8.20.jar"
+          curl -fsSL "https://services.gradle.org/distributions/gradle-8.2-bin.zip" -o /tmp/gradle-8.2-bin.zip
+          unzip -q /tmp/gradle-8.2-bin.zip -d "$HOME/.gradle"
+          mkdir -p /tmp/gradle_warmup
+          printf 'plugins { id "java" }\n' > /tmp/gradle_warmup/build.gradle
+          "$HOME/.gradle/gradle-8.2/bin/gradle" --no-daemon -p /tmp/gradle_warmup help >/dev/null
+          mkdir -p "$HOME/.gradle/caches/8.2/generated-gradle-jars"
+          if ! ls "$HOME/.gradle/caches/"*/generated-gradle-jars/gradle-api-*.jar >/dev/null 2>&1; then
+            cp "$HOME/.gradle/gradle-8.2/lib/gradle-core-api-8.2.jar" "$HOME/.gradle/caches/8.2/generated-gradle-jars/gradle-api-8.2.jar"
+          fi
 
       - name: Install dependencies
         run: |
