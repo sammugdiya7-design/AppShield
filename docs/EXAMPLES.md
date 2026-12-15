@@ -98,6 +98,24 @@ licensing:
 ## 4. Protect and Verify
 
 ```bash
+# Optional FR-021 protection profile: standard | enhanced | maximum
+appshield protect -c appshield.yaml --profile maximum --output-dir dist/protected --mapping-out mapping.txt --native-symbols-out native_symbols
+
+# Verify using the auto-exported .evidence.json bundle (or pass --evidence-public-key for ECDSA provenance)
+appshield verify dist/protected/native_jni_sample-release-protected.apk -c appshield.yaml -m mapping.txt --evidence dist/protected/native_jni_sample-release-protected.evidence.json
+```
+
+---
+
+## 5. Troubleshooting, Upgrade & Uninstall
+
+- **Missing Offline Gradle/Kotlin Cache**: Run `appshield doctor --project-dir <dir>`. For a first-time warm-up of uncached R8 or Kotlin dependencies, explicitly pass `--allow-network-dependencies` to `appshield protect`.
+- **Stale Evidence Bundle**: `appshield verify` hashes the APK and rejects `.evidence.json` files whose `apk_sha256` does not match; re-run `appshield protect` to regenerate matching evidence.
+- **Upgrade / Uninstall**:
+```powershell
+pip install --upgrade --no-index --find-links .\dist appshield-0.1.0-py3-none-any.whl
+pip uninstall -y appshield
+```
 # Protect offline while retaining R8 mapping and unstripped native symbols privately
 appshield protect -c appshield.yaml \
   --mapping-out "$HOME/.appshield/mappings/native_jni_sample/mapping.txt" \

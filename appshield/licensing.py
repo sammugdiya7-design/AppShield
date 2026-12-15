@@ -818,7 +818,21 @@ public final class AppShieldLicenseVerifier {{
         }}
     }}
 
+    private static volatile LicenseEvaluation LAST_EVALUATION = null;
+
     private AppShieldLicenseVerifier() {{}}
+
+    public static LicenseEvaluation getLastEvaluation() {{
+        return LAST_EVALUATION;
+    }}
+
+    public static boolean isAuthorized(Context context) {{
+        LicenseEvaluation eval = LAST_EVALUATION;
+        if (eval == null) {{
+            eval = verify(context, true);
+        }}
+        return "VALID".equals(eval.status) || "DEVELOPMENT_VALID".equals(eval.status);
+    }}
 
     public static LicenseEvaluation verify(Context context, boolean manifestIntegrityOk) {{
         List<String> emptyFeatures = new ArrayList<>();
@@ -939,7 +953,7 @@ public final class AppShieldLicenseVerifier {{
 
         String serverStatus = "DISABLED";
         if (SERVER_AUTH_ENABLED) {{
-            serverStatus = probeOptionalServer(licId);
+            serverStatus = probeOptionalServer(licId, actualPkg, actualCert);
             if (!"AUTHORIZED".equals(serverStatus) && !SERVER_FAIL_OPEN) {{
                 return logAndReturn("SERVER_UNAVAILABLE", emptyFeatures, serverStatus, licId);
             }}
@@ -949,9 +963,12 @@ public final class AppShieldLicenseVerifier {{
         return logAndReturn(finalStatus, granted, serverStatus, licId);
     }}
 
-    private static String probeOptionalServer(String licenseId) {{
+    private static String probeOptionalServer(String licenseId, String pkg, String certSha256) {{
         if (SERVER_AUTH_URL == null || SERVER_AUTH_URL.isEmpty()) {{
             return "SERVER_UNAVAILABLE";
+        }}
+        if (SERVER_AUTH_URL.endsWith("/v1/authorize")) {{
+            return executeChallengeResponseAuth(licenseId, pkg, certSha256);
         }}
         HttpURLConnection conn = null;
         try {{
@@ -969,6 +986,67 @@ public final class AppShieldLicenseVerifier {{
             if (conn != null) {{
                 conn.disconnect();
             }}
+        }}
+    }}
+
+    private static String executeChallengeResponseAuth(String licenseId, String pkg, String certSha256) {{
+        try {{
+            String challengeUrl = SERVER_AUTH_URL.substring(0, SERVER_AUTH_URL.length() - "/v1/authorize".length()) + "/v1/challenge";
+            String challengeRaw = httpPostJson(challengeUrl, "{{}}");
+            if (challengeRaw == null) return "SERVER_UNAVAILABLE";
+            Map<String, Object> chMap = new StrictJsonParser(challengeRaw).parseObject();
+            Object nonceObj = chMap.get("nonce");
+            if (!(nonceObj instanceof String) || ((String) nonceObj).isEmpty()) return "SERVER_UNAVAILABLE";
+            String nonce = (String) nonceObj;
+
+            String reqJson = "{{\\"nonce\\":\\"" + nonce.replace("\\"", "")
+                    + "\\",\\"license_id\\":\\"" + licenseId.replace("\\"", "")
+                    + "\\",\\"package_name\\":\\"" + pkg.replace("\\"", "")
+                    + "\\",\\"signing_cert_sha256\\":\\"" + (certSha256 == null ? "" : certSha256.replace("\\"", ""))
+                    + "\\"}}";
+            String authRaw = httpPostJson(SERVER_AUTH_URL, reqJson);
+            if (authRaw == null) return "SERVER_UNAVAILABLE";
+            Map<String, Object> env = new StrictJsonParser(authRaw).parseObject();
+            Object pB64 = env.get("payload_b64");
+            Object sB64 = env.get("signature_b64");
+            if (!(pB64 instanceof String) || !(sB64 instanceof String)) return "SERVER_INVALID_RESPONSE";
+            if (!verifyEcdsa(((String) pB64).getBytes("UTF-8"), (String) sB64)) return "SERVER_INVALID_SIGNATURE";
+            String payloadStr = new String(Base64.decode((String) pB64, Base64.URL_SAFE | Base64.NO_WRAP), "UTF-8");
+            Map<String, Object> payload = new StrictJsonParser(payloadStr).parseObject();
+            if (!nonce.equals(payload.get("nonce"))) return "SERVER_REPLAY_MISMATCH";
+            if (!pkg.equals(payload.get("package_name"))) return "SERVER_DENIED";
+            long expMs = parseIsoUtc(String.valueOf(payload.get("expires_at")));
+            if (expMs <= System.currentTimeMillis()) return "SERVER_EXPIRED";
+            return "AUTHORIZED".equals(payload.get("decision")) ? "AUTHORIZED" : "SERVER_DENIED";
+        }} catch (Throwable t) {{
+            return "SERVER_UNAVAILABLE";
+        }}
+    }}
+
+    private static String httpPostJson(String targetUrl, String body) {{
+        HttpURLConnection conn = null;
+        try {{
+            URL url = new URL(targetUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(SERVER_AUTH_TIMEOUT_MS);
+            conn.setReadTimeout(SERVER_AUTH_TIMEOUT_MS);
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setDoOutput(true);
+            byte[] bytes = body.getBytes("UTF-8");
+            conn.getOutputStream().write(bytes);
+            int code = conn.getResponseCode();
+            InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+            if (is == null) return null;
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[2048];
+            int n;
+            while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+            return baos.toString("UTF-8");
+        }} catch (Throwable t) {{
+            return null;
+        }} finally {{
+            if (conn != null) conn.disconnect();
         }}
     }}
 
@@ -1037,7 +1115,9 @@ public final class AppShieldLicenseVerifier {{
         fb.append("]");
         Log.i(TAG, "LIC_REPORT={{\\"status\\":\\"" + status + "\\",\\"license_id\\":\\"" + licenseId
                 + "\\",\\"server_status\\":\\"" + serverStatus + "\\",\\"features_granted\\":" + fb + "}}");
-        return new LicenseEvaluation(status, features, serverStatus, licenseId);
+        LicenseEvaluation eval = new LicenseEvaluation(status, features, serverStatus, licenseId);
+        LAST_EVALUATION = eval;
+        return eval;
     }}
 
     /**

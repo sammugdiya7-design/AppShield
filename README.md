@@ -78,9 +78,9 @@ appshield license sign --private-key lic_priv.b64 --public-key lic_pub.b64 \
 appshield license verify --license appshield_license.json --public-key lic_pub.b64 \
   --package-name com.example.app --cert-sha256 <64-char-hex-sha256>
 
-# Protect and verify a release APK offline
+# Protect and verify a release APK offline (exports portable .evidence.json alongside the APK)
 appshield protect -c appshield.yaml --output-dir dist/protected --mapping-out mapping.txt
-appshield verify dist/protected/sample-release-protected.apk -c appshield.yaml -m mapping.txt
+appshield verify dist/protected/sample-release-protected.apk -c appshield.yaml -m mapping.txt --evidence dist/protected/sample-release-protected.evidence.json
 ```
 
 See [docs/EXAMPLES.md](docs/EXAMPLES.md) for a complete end-to-end walkthrough and sample `appshield.yaml`.
@@ -89,11 +89,10 @@ See [docs/EXAMPLES.md](docs/EXAMPLES.md) for a complete end-to-end walkthrough a
 
 ## Android Compatibility
 
-- **Supported**: Android Gradle Projects (`gradlew` or system `gradle` `8.2+`) with AGP `8.2.2`, `minifyEnabled true`, and release APK tasks (`assembleRelease`). Verified across single-module Java, multi-module `:app`+`:core_lib`+`:shared_jvm`, Groovy DSL, Kotlin DSL (Java sources), and dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake projects.
+- **Supported**: Android Gradle Projects (`gradlew` or system `gradle` `8.2+`) with AGP `8.2.2`, `minifyEnabled true`, and release APK tasks (`assembleRelease`). Verified across single-module Java, multi-module `:app`+`:core_lib`+`:shared_jvm`, Groovy DSL, Kotlin DSL (Java sources), dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake projects, and combined Systems A–E single-APK builds.
 - **Explicit Exclusions**: `exclude_modules` and `exclude_packages` preserve third-party and excluded module ownership.
 - **Unsupported / Unverified**:
   - Android App Bundles (`bundle*` / `.aab`), `debug` tasks, and standalone precompiled APKs without Gradle source context.
-  - Combined single-APK validation with all Systems A–E enabled simultaneously (System B Vault and Systems C–G were live-verified in separate builds).
   - Offline Gradle compilation of `.kt` Kotlin application sources when `org.jetbrains.kotlin:kotlin-gradle-plugin` is absent from the local Gradle cache.
   - Physical ARM64 hardware runtime and genuine 16 KB guest kernel (`ps16k`) runtime execution.
 
@@ -106,7 +105,7 @@ See [docs/EXAMPLES.md](docs/EXAMPLES.md) for a complete end-to-end walkthrough a
 
 Prominent documented limitations in `0.1.0`:
 - **Public-Key Replacement Bypass (`FND-SYS-E-01`, HIGH)**: Offline ECDSA P-256 license verification cannot prevent an attacker from unpacking the APK, replacing the embedded public key (`PUBLIC_KEY_B64`) and expected signing certificate, re-signing the APK, and signing a forged license with their own key. This was empirically demonstrated on `Pixel_7` during System F testing.
-- **Server-Side Trust Is Interface-Only**: `licensing.server_authorization` is a disabled-by-default configuration and policy interface; **no backend server is implemented or deployed**.
+- **Server-Side Trust Boundary**: `appshield/server_auth.py` implements a locally testable ECDSA P-256 challenge-response `ReferenceAuthorizationServer` for `licensing.server_authorization`, but **no hosted production backend is deployed** and client-only builds remain vulnerable to `FND-SYS-E-01` unless backed by an external trusted server.
 - **Google Play Integrity Is Not Implemented**: `play_integrity_enabled` is a documented hook point only and is **not** implemented or verified.
 - **Client-Side Runtime HMAC Shares (`FND-SYS-D-01`, MEDIUM)**: XOR-split HMAC shares inside `AppShieldRuntimeDefense.java` are obfuscated, not secret against DEX reverse engineering.
 - **Unverified Dynamic Tooling**: Live Frida hooking resistance and interactive JADX decompilation audits have not been run in this environment (`frida` and `jadx` absent).

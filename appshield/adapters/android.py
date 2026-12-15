@@ -1271,6 +1271,28 @@ class AndroidPipelineAdapter(PlatformAdapter):
                             f"bundled_license={lic_stage_info.get('bundled_license')})."
                         )
 
+                    asset_vault_ledger = None
+                    if (
+                        config.data_protection.enabled
+                        and config.data_protection.vault_assets
+                    ):
+                        from appshield.asset_vault import stage_asset_vault_android
+
+                        asset_app_dir = (
+                            staging_dir / "app"
+                            if (staging_dir / "app").is_dir()
+                            else staging_dir
+                        )
+                        asset_vault_ledger = stage_asset_vault_android(
+                            app_module_dir=asset_app_dir,
+                            cfg=config.data_protection,
+                        )
+                        logs.append(
+                            f"Staged FR-023 encrypted asset vault "
+                            f"(encrypted={len(asset_vault_ledger.entries)}, "
+                            f"skipped={len(asset_vault_ledger.skipped_assets)})."
+                        )
+
                     if native_compile_requested and native_discovery.included_modules:
                         jni_keep_path = None
                         if config.native_protection.preserve_jni_r8_compatibility:
@@ -1737,6 +1759,20 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     base_outcome_meta["system_b_vault"] = (
                         vault_ledger.to_redacted_summary()
                     )
+                if asset_vault_ledger is not None and asset_vault_ledger.applied:
+                    from appshield.asset_vault import verify_asset_vault_apk
+
+                    ast_ok, ast_issues = verify_asset_vault_apk(
+                        signing_res.final_apk_path, asset_vault_ledger
+                    )
+                    base_outcome_meta["asset_vault"] = (
+                        asset_vault_ledger.to_summary_dict()
+                    )
+                    if not ast_ok:
+                        raise AppShieldError(
+                            "FR-023 asset vault verification failed: "
+                            + "; ".join(ast_issues)
+                        )
 
                 if is_acceptable:
                     if mapping_out is not None:
@@ -1766,6 +1802,68 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     logs.append(
                         f"Exported verified protected artifact to '{exported_path}'"
                     )
+                    try:
+                        from appshield.evidence_bundle import (
+                            build_portable_evidence_bundle,
+                            export_portable_evidence_bundle,
+                        )
+
+                        ev_bundle = build_portable_evidence_bundle(
+                            apk_path=exported_path,
+                            build_id=provenance_meta.get("build_id"),
+                            is_real_build=not build_res.is_simulated,
+                            expected_fixture_classes=expected_fixture_classes,
+                            expected_entry_points=entries,
+                            vault_applied=(
+                                vault_ledger.vault_applied
+                                if vault_ledger is not None
+                                else False
+                            ),
+                            vault_class=(
+                                vault_ledger.vault_class
+                                if vault_ledger is not None
+                                else ""
+                            ),
+                            vault_entries_count=(
+                                vault_ledger.entries_count
+                                if vault_ledger is not None
+                                else 0
+                            ),
+                            vault_transformed_calls_count=(
+                                vault_ledger.transformed_calls_count
+                                if vault_ledger is not None
+                                else 0
+                            ),
+                            protected_target_literals=(
+                                list(vault_ledger.targets_plaintext)
+                                if vault_ledger is not None
+                                else []
+                            ),
+                            native_integrity_manifest_dict=(
+                                json.loads(native_integrity_manifest.to_json())
+                                if native_integrity_manifest is not None
+                                else None
+                            ),
+                            runtime_defense_enabled=bool(
+                                config.runtime_defense.enabled
+                            ),
+                            runtime_defense_manifest_authenticated=bool(
+                                rtd_manifest is not None
+                            ),
+                            licensing_enabled=bool(config.licensing.enabled),
+                            expected_package_name=config.licensing.expected_package_name,
+                        )
+                        ev_dest = (
+                            config.output.dir / f"{exported_path.stem}.evidence.json"
+                        )
+                        export_portable_evidence_bundle(ev_bundle, ev_dest)
+                        logs.append(
+                            f"Exported portable verification evidence bundle: '{ev_dest}'"
+                        )
+                    except Exception as ev_exc:  # noqa: BLE001
+                        logs.append(
+                            f"Warning: failed to export portable evidence bundle: {ev_exc}"
+                        )
                     return ProtectionResult(
                         success=True,
                         protected_artifact_path=exported_path,

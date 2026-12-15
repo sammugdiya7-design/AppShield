@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
 
 import appshield
 from appshield.adapters.android import AndroidPipelineAdapter
@@ -130,6 +131,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Private directory path outside dist/ to retain unstripped native .so symbols.",
     )
+    protect_parser.add_argument(
+        "--profile",
+        choices=["standard", "enhanced", "maximum"],
+        default=None,
+        help="FR-021 protection profile overriding baseline settings (standard|enhanced|maximum).",
+    )
 
     # 4. verify
     verify_parser = subparsers.add_parser(
@@ -154,6 +161,19 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Path to R8 mapping.txt file associated with the artifact.",
+    )
+    verify_parser.add_argument(
+        "-e",
+        "--evidence",
+        type=Path,
+        default=None,
+        help="Path to portable .evidence.json bundle associated with the APK.",
+    )
+    verify_parser.add_argument(
+        "--evidence-public-key",
+        type=Path,
+        default=None,
+        help="Optional ECDSA P-256 public key file to authenticate portable evidence provenance.",
     )
     verify_parser.add_argument(
         "-o",
@@ -324,6 +344,7 @@ def cmd_protect(
     allow_network_dependencies: bool = False,
     mapping_out: Path | None = None,
     native_symbols_out: Path | None = None,
+    profile: str | None = None,
 ) -> int:
     """Handle `appshield protect` command."""
     print("AppShield Protect: Validating configuration and prerequisites...")
@@ -349,6 +370,17 @@ def cmd_protect(
         config.platform = str(platform)
     if overwrite:
         config.output.overwrite_existing = True
+    if profile:
+        from appshield.config import apply_protection_profile
+
+        try:
+            apply_protection_profile(config, profile)
+        except ConfigValidationError as e:
+            print(f"Configuration Validation Error: {e}", file=sys.stderr)
+            return 1
+        print(f"  - Profile      : {config.profile} (CLI override)")
+    elif config.profile:
+        print(f"  - Profile      : {config.profile}")
     if allow_network_dependencies:
         config.android.offline = False
         print(
@@ -555,6 +587,8 @@ def cmd_verify(
     mapping_file: Path | None = None,
     output_path: Path | None = None,
     overwrite: bool = False,
+    evidence_file: Path | None = None,
+    evidence_public_key: Path | None = None,
 ) -> int:
     """Handle `appshield verify` command."""
     print("AppShield Verify: Inspecting artifact and running objective checks...")
@@ -614,17 +648,107 @@ def cmd_verify(
     signing_config = None
     verification_config: VerificationConfig | None = None
     data_protection_config: DataProtectionConfig | None = None
+    native_protection_config = None
+    runtime_defense_config = None
+    licensing_config = None
+    expected_package_name = None
     if config_path is not None:
         try:
             cfg = load_config(config_path)
             project_name = cfg.project_name
             verification_config = cfg.verification
             data_protection_config = cfg.data_protection
+            native_protection_config = cfg.native_protection
+            runtime_defense_config = cfg.runtime_defense
+            licensing_config = cfg.licensing
+            expected_package_name = cfg.licensing.expected_package_name
             if cfg.platform == "android" and cfg.android:
                 signing_config = cfg.android.signing
         except ConfigError as e:
             print(f"Configuration Error: {e}", file=sys.stderr)
             return 1
+
+    resolved_evidence_path: Path | None = None
+    if evidence_file is not None:
+        resolved_evidence_path = evidence_file.resolve()
+    else:
+        sidecar = resolved_artifact.parent / f"{resolved_artifact.stem}.evidence.json"
+        if sidecar.is_file():
+            resolved_evidence_path = sidecar
+
+    evidence_data: dict[str, Any] | None = None
+    if resolved_evidence_path is not None:
+        from appshield.evidence_bundle import (
+            EvidenceBundleError,
+            load_and_validate_evidence_bundle,
+        )
+
+        ev_pub_b64: str | None = None
+        if evidence_public_key is not None:
+            if not evidence_public_key.is_file():
+                print(
+                    f"Evidence Bundle Error: Public key not found: '{evidence_public_key}'",
+                    file=sys.stderr,
+                )
+                return 1
+            ev_pub_b64 = evidence_public_key.read_text(encoding="utf-8")
+
+        try:
+            evidence_data = load_and_validate_evidence_bundle(
+                resolved_evidence_path,
+                resolved_artifact,
+                public_key_b64=ev_pub_b64,
+            )
+            prov = evidence_data.get("_evidence_provenance", "UNVERIFIED_SIDECAR")
+            print(
+                f"Portable Evidence: '{resolved_evidence_path}' "
+                f"(APK SHA-256 matched; provenance={prov})"
+            )
+        except EvidenceBundleError as e:
+            print(f"Evidence Bundle Error: {e}", file=sys.stderr)
+            return 1
+
+    ev_vault_applied = False
+    ev_vault_ledger = None
+    ev_target_hashes: list[str] | None = None
+    ev_expected_classes: list[str] | None = None
+    ev_expected_entries: list[str] | None = None
+    ev_build_id: str | None = None
+    ev_native_manifest = None
+    if evidence_data is not None:
+        ev_build_id = evidence_data.get("build_id")
+        ev_expected_classes = evidence_data.get("expected_fixture_classes") or None
+        ev_expected_entries = evidence_data.get("expected_entry_points") or None
+        v_ev = evidence_data.get("vault_evidence") or {}
+        ev_vault_applied = bool(v_ev.get("vault_applied", False))
+        ev_target_hashes = v_ev.get("target_mutf8_sha256") or None
+        if ev_vault_applied:
+            from appshield.vault_engine import VaultTransformLedger
+
+            ev_vault_ledger = VaultTransformLedger(
+                vault_applied=True,
+                vault_class=str(v_ev.get("vault_class") or ""),
+                vault_descriptor="",
+                entries_count=int(v_ev.get("entries_count") or 0),
+                transformed_calls_count=int(v_ev.get("transformed_calls_count") or 0),
+                classes_visited_count=0,
+                classes_transformed_count=0,
+                platform_skipped_count=0,
+                third_party_skipped_count=0,
+                generated_skipped_count=0,
+                unclassified_skipped_count=0,
+                unsupported_count=0,
+                counts_by_category={},
+            )
+        raw_nat_manifest = evidence_data.get("native_integrity_manifest")
+        if isinstance(raw_nat_manifest, dict):
+            import json as _json
+
+            from appshield.native_integrity import parse_native_integrity_manifest
+
+            ev_native_manifest = parse_native_integrity_manifest(
+                _json.dumps(raw_nat_manifest)
+            )
 
     engine = VerificationEngine(project_name=project_name)
     try:
@@ -634,8 +758,19 @@ def cmd_verify(
             signing_config=signing_config,
             build_result=None,
             is_real_build=True,
+            expected_fixture_classes=ev_expected_classes,
+            expected_entry_points=ev_expected_entries,
+            build_id=ev_build_id,
             verification_config=verification_config,
             data_protection_config=data_protection_config,
+            vault_applied=ev_vault_applied,
+            vault_ledger=ev_vault_ledger,
+            protected_target_hashes=ev_target_hashes,
+            native_protection_config=native_protection_config,
+            native_integrity_manifest=ev_native_manifest,
+            runtime_defense_config=runtime_defense_config,
+            licensing_config=licensing_config,
+            expected_package_name=expected_package_name,
         )
     except (
         AppShieldError,
@@ -797,6 +932,7 @@ def main(args: list[str] | None = None) -> int:
             allow_network_dependencies=parsed_args.allow_network_dependencies,
             mapping_out=parsed_args.mapping_out,
             native_symbols_out=parsed_args.native_symbols_out,
+            profile=parsed_args.profile,
         )
     elif parsed_args.command == "verify":
         return cmd_verify(
@@ -805,6 +941,8 @@ def main(args: list[str] | None = None) -> int:
             mapping_file=parsed_args.mapping_file,
             output_path=parsed_args.output,
             overwrite=parsed_args.overwrite,
+            evidence_file=parsed_args.evidence,
+            evidence_public_key=parsed_args.evidence_public_key,
         )
     elif parsed_args.command == "license":
         return cmd_license(parsed_args)

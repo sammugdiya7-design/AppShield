@@ -17,14 +17,14 @@ progress:
 See: `MEMORY.md` (root operational memory) and `.planning/PROJECT.md` (updated 2026-10-24)
 
 **Core value:** The developer's original source code and signing credentials remain completely untouched and local, while production application binaries undergo verifiable, reproducible multi-layer code protection with honest, auditable security reporting.  
-**Current focus:** Systems A–H Complete Within Verified Scope — `0.1.0` Release Candidate (`READY WITH DOCUMENTED OWNER ACTIONS`; Production `v1.0` NOT READY)
+**Current focus:** Final Delivery Parts 1–3 Complete Within Offline & Hardware Scope — `0.1.0` Release Candidate (`READY WITH DOCUMENTED OWNER ACTIONS`; Production `v1.0` NOT READY)
 
 ## Current Position
 
-Phase: 4 of 7 (Android Systems A–H Complete Within Verified Scope; Phases 5–6 Deferred)  
-Plan: System H Public Release Preparation & Post-System-H Stabilization (`463 passed`, `86%` coverage)  
-Status: Systems A–G implemented and verified within documented scopes (`native_jni_sample` dual-ABI builds, `Pixel_7` `x86_64` API 37 runtime, System B ART `AEADBadTagException` tamper proof, System G clean venv install & multi-module `:app`+`:core_lib` compat), and System H `0.1.0` RC packaging (`README.md`, `SECURITY.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/EXAMPLES.md`, `release/0.1.0/`) completed without commit/push/publish. Outstanding v1.0 blockers: `FND-SYS-E-01` (`HIGH` public-key replacement without server attestation / Play Integrity), combined A+B+C+D+E single-APK runtime validation, offline `.kt` compilation, physical ARM64 runtime, 16 KB `ps16k` runtime, and `SECURITY.md` owner contact email.  
-Last activity: 2026-12-14 — Completed System H public release preparation and post-System-H repository stabilization.
+Phase: 4 of 7 (Android Systems A–H + Part 1–3 Final Delivery Complete Within Verified Scope; Phases 5–6 iOS/Windows Deferred)  
+Plan: Final Delivery Part 3 (FR-021 profiles, FR-023 encrypted asset vault, ECDSA reference server & evidence provenance, fresh `dist/` + SHA256SUMS)  
+Status: Systems A–F, FR-021 (`--profile standard|enhanced|maximum`), FR-023 (`vault_assets` AES-256-GCM), `ReferenceAuthorizationServer` (`appshield/server_auth.py`), and portable `.evidence.json` provenance implemented and verified; live combined A–E + valid/tampered license gating verified on `Pixel_7` (`x86_64`, API 37). Outstanding v1.0 blockers: `FND-SYS-E-01` (`HIGH`) / `FND-SYS-D-01` (`MEDIUM`) require hosted production backend + live Play Integrity, offline `.kt` compilation (uncached `kotlin-gradle-plugin`), physical ARM64 runtime, 16 KB `ps16k` runtime, live Frida resistance, and `SECURITY.md` owner contact email.  
+Last activity: 2026-12-15 — Completed Final Delivery Parts 1–3 implementation, Android validation, and release artifact preparation.
 
 Progress: [████████░░] 75%
 

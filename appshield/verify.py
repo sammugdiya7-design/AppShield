@@ -1612,6 +1612,7 @@ class VerificationEngine:
         transform_expected: bool = False,
         concat_fragments: list[str] | None = None,
         excluded_structural_targets: set[str] | frozenset[str] | None = None,
+        protected_target_hashes: list[str] | None = None,
     ) -> ObjectiveCheckResult:
         """
         CHK-VLT-01: System B Data Protection Policy, Coverage, Redacted Diagnostics,
@@ -2128,7 +2129,12 @@ class VerificationEngine:
 
         # Finding 2.1 remediation: NEVER return PASS/VERIFIED when target evidence is missing/empty!
         non_empty_targets = [t for t in merged_targets if t != ""]
-        if not non_empty_targets:
+        non_empty_hashes = [
+            h.strip().lower()
+            for h in (protected_target_hashes or [])
+            if isinstance(h, str) and len(h.strip()) == 64
+        ]
+        if not non_empty_targets and not non_empty_hashes:
             if (
                 protection_analysis is not None
                 and protection_analysis.eligible_targets_count > 0
@@ -2367,6 +2373,34 @@ class VerificationEngine:
                     }
                 )
 
+        if not non_empty_targets and non_empty_hashes:
+            raw_hash_set = {
+                hashlib.sha256(raw).hexdigest().lower()
+                for raw in non_descriptor_raw
+                if len(raw) >= 2
+            }
+            const_hash_set = {
+                hashlib.sha256(raw).hexdigest().lower() for raw in const_string_set
+            }
+            for th in non_empty_hashes:
+                if th in const_hash_set or th in raw_hash_set:
+                    leaks.append(
+                        {
+                            "kind": "target_hash",
+                            "target_fingerprint": th[:12],
+                            "byte_length": 0,
+                            "match_type": (
+                                "const_string_hash"
+                                if th in const_hash_set
+                                else "exact_hash"
+                            ),
+                        }
+                    )
+
+        targets_checked_count = (
+            len(non_empty_targets) if non_empty_targets else len(non_empty_hashes)
+        )
+
         if leaks:
             return ObjectiveCheckResult(
                 check_id="CHK-VLT-01",
@@ -2383,7 +2417,7 @@ class VerificationEngine:
                 ),
                 details={
                     "vault_applied": True,
-                    "targets_checked": len(non_empty_targets),
+                    "targets_checked": targets_checked_count,
                     "concat_fragments_checked": len(checked_concat_frags),
                     "leaks_detected_count": len(leaks),
                     "leaks": leaks,
@@ -2407,13 +2441,13 @@ class VerificationEngine:
             what_it_does_not_prove=does_not_prove,
             observed_metric=(
                 f"Verified 0 plaintext MUTF-8 matches, const-string bytecode leaks, or substring "
-                f"fragments across {len(non_empty_targets)} protected target(s) "
+                f"fragments across {targets_checked_count} protected target(s) "
                 f"and {len(checked_concat_frags)} concat fragment(s) in "
                 f"{dex_summary.dex_files_count} DEX file(s)."
             ),
             details={
                 "vault_applied": True,
-                "targets_checked": len(non_empty_targets),
+                "targets_checked": targets_checked_count,
                 "concat_fragments_checked": len(checked_concat_frags),
                 "leaks_detected_count": 0,
                 "dex_files_inspected": dex_summary.dex_files_count,
@@ -3570,6 +3604,7 @@ class VerificationEngine:
         licensing_config: Any = None,
         expected_package_name: str | None = None,
         licensing_runtime_executed: bool = False,
+        protected_target_hashes: list[str] | None = None,
     ) -> VerificationReport:
         """
         Execute configured empirical verification checks and generate a structured audit report.
@@ -3857,6 +3892,7 @@ class VerificationEngine:
                     transform_expected=transform_expected,
                     concat_fragments=concat_fragments,
                     excluded_structural_targets=vlt_excluded_structural or None,
+                    protected_target_hashes=protected_target_hashes,
                 )
                 if verification_enabled
                 else self._build_disabled_check_result(

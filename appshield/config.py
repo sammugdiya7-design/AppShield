@@ -245,8 +245,13 @@ ALLOWED_DATA_PROTECTION_KEYS: frozenset[str] = frozenset(
         "vault_package",
         "emit_diagnostics",
         "redact_diagnostics",
+        "vault_assets",
+        "asset_include_patterns",
+        "asset_exclude_patterns",
     }
 )
+
+PROTECTION_PROFILES: tuple[str, ...] = ("standard", "enhanced", "maximum")
 
 
 @dataclass
@@ -277,6 +282,11 @@ class DataProtectionConfig:
     vault_package: str = ""
     emit_diagnostics: bool = True
     redact_diagnostics: bool = True
+    vault_assets: bool = False
+    asset_include_patterns: list[str] = field(
+        default_factory=lambda: ["*.json", "*.txt", "*.bin"]
+    )
+    asset_exclude_patterns: list[str] = field(default_factory=lambda: ["appshield_*"])
 
 
 def validate_data_protection_invariants(dp_cfg: DataProtectionConfig) -> list[str]:
@@ -375,6 +385,7 @@ def validate_data_protection_config(raw_dp: Any) -> DataProtectionConfig:
         ("fail_on_partial_coverage", False),
         ("emit_diagnostics", True),
         ("redact_diagnostics", True),
+        ("vault_assets", False),
     ):
         raw_bool = raw_dp.get(key, default)
         if not isinstance(raw_bool, bool):
@@ -497,6 +508,15 @@ def validate_data_protection_config(raw_dp: Any) -> DataProtectionConfig:
             "package/class/symbol, or clear include filters when protecting all app classes."
         )
 
+    asset_include_patterns = _validate_string_list_field(
+        raw_dp.get("asset_include_patterns"),
+        "data_protection.asset_include_patterns",
+    ) or ["*.json", "*.txt", "*.bin"]
+    asset_exclude_patterns = _validate_string_list_field(
+        raw_dp.get("asset_exclude_patterns"),
+        "data_protection.asset_exclude_patterns",
+    ) or ["appshield_*"]
+
     return DataProtectionConfig(
         enabled=bool_values["enabled"],
         selection_mode=raw_mode,
@@ -516,6 +536,9 @@ def validate_data_protection_config(raw_dp: Any) -> DataProtectionConfig:
         vault_package=vault_pkg,
         emit_diagnostics=bool_values["emit_diagnostics"],
         redact_diagnostics=bool_values["redact_diagnostics"],
+        vault_assets=bool_values["vault_assets"],
+        asset_include_patterns=asset_include_patterns,
+        asset_exclude_patterns=asset_exclude_patterns,
     )
 
 
@@ -1228,6 +1251,7 @@ class AppShieldConfig:
     )
     runtime_defense: RuntimeDefenseConfig = field(default_factory=RuntimeDefenseConfig)
     licensing: LicensingConfig = field(default_factory=LicensingConfig)
+    profile: str | None = None
     config_source: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -1659,7 +1683,8 @@ def validate_and_parse_config(
         base_dir=base_dir,
     )
 
-    return AppShieldConfig(
+    raw_profile = raw_data.get("profile")
+    cfg_obj = AppShieldConfig(
         version=version,
         project_name=project_name,
         platform=platform,
@@ -1673,6 +1698,48 @@ def validate_and_parse_config(
         licensing=licensing_config,
         config_source=source_path,
     )
+    if raw_profile is not None:
+        if not isinstance(raw_profile, str):
+            raise ConfigValidationError("'profile' must be a string.")
+        apply_protection_profile(cfg_obj, raw_profile)
+    return cfg_obj
+
+
+def apply_protection_profile(cfg: AppShieldConfig, profile: str) -> AppShieldConfig:
+    """
+    Apply a named FR-021 protection profile (`standard`, `enhanced`, `maximum`)
+    to an already-validated `AppShieldConfig` without weakening explicit
+    exclusions or fabricating missing cryptographic keys.
+    """
+    norm = profile.strip().lower()
+    if norm not in PROTECTION_PROFILES:
+        supported = ", ".join(PROTECTION_PROFILES)
+        raise ConfigValidationError(
+            f"Unsupported protection profile '{profile}'. Supported profiles: {supported}."
+        )
+    cfg.profile = norm
+    cfg.verification.enabled = True
+
+    if norm in ("enhanced", "maximum"):
+        cfg.data_protection.enabled = True
+        cfg.native_protection.enabled = True
+        if cfg.native_protection.mode == "discover":
+            cfg.native_protection.mode = "protect"
+        cfg.native_protection.enable_native_integrity = True
+        cfg.native_protection.verify_16k_compliance = True
+
+    if norm == "maximum":
+        cfg.data_protection.vault_assets = True
+        cfg.runtime_defense.enabled = True
+        cfg.runtime_defense.verify_native_integrity = True
+        cfg.runtime_defense.detect_debugger = True
+        cfg.runtime_defense.detect_instrumentation = True
+        cfg.runtime_defense.detect_environment_tampering = True
+        cfg.runtime_defense.auto_init_provider = True
+        if cfg.licensing.public_key_path is not None:
+            cfg.licensing.enabled = True
+
+    return cfg
 
 
 def load_config(config_path: Path | str) -> AppShieldConfig:
