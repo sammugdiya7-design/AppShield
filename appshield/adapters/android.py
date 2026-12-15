@@ -1067,6 +1067,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 extra_gradle_args: list[str] = []
                 extra_gradle_env: dict[str, str] | None = None
                 vault_ledger_file: Path | None = None
+                asset_vault_ledger: Any = None
                 if config.data_protection.enabled and dp_analysis is not None:
                     sysb_dir = staging_dir / ".appshield_system_b"
                     sysb_dir.mkdir(parents=True, exist_ok=True)
@@ -1287,6 +1288,18 @@ class AndroidPipelineAdapter(PlatformAdapter):
                             app_module_dir=asset_app_dir,
                             cfg=config.data_protection,
                         )
+                        if staged_rules_file.is_file():
+                            existing_rules = staged_rules_file.read_text(
+                                encoding="utf-8"
+                            )
+                            ast_keep = (
+                                "\n-keep class com.appshield.vault.AppShieldAssetVault {\n"
+                                "    public static java.io.InputStream openAsset(android.content.Context, java.lang.String);\n"
+                                "}\n"
+                            )
+                            staged_rules_file.write_text(
+                                existing_rules + ast_keep, encoding="utf-8"
+                            )
                         logs.append(
                             f"Staged FR-023 encrypted asset vault "
                             f"(encrypted={len(asset_vault_ledger.entries)}, "
@@ -1760,7 +1773,10 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         vault_ledger.to_redacted_summary()
                     )
                 if asset_vault_ledger is not None and asset_vault_ledger.applied:
-                    from appshield.asset_vault import verify_asset_vault_apk
+                    from appshield.asset_vault import (
+                        AssetVaultError,
+                        verify_asset_vault_apk,
+                    )
 
                     ast_ok, ast_issues = verify_asset_vault_apk(
                         signing_res.final_apk_path, asset_vault_ledger
@@ -1769,7 +1785,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         asset_vault_ledger.to_summary_dict()
                     )
                     if not ast_ok:
-                        raise AppShieldError(
+                        raise AssetVaultError(
                             "FR-023 asset vault verification failed: "
                             + "; ".join(ast_issues)
                         )

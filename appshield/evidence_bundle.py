@@ -183,14 +183,16 @@ def load_and_validate_evidence_bundle(
     v_ev = data.get("vault_evidence")
     if isinstance(v_ev, dict):
         hashes = v_ev.get("target_mutf8_sha256")
-        if hashes is not None:
-            if not isinstance(hashes, list) or any(
+        if hashes is not None and (
+            not isinstance(hashes, list)
+            or any(
                 not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{64}", h)
                 for h in hashes
-            ):
-                raise EvidenceBundleError(
-                    "Evidence bundle 'vault_evidence.target_mutf8_sha256' must contain 64-char hex SHA-256 digests."
-                )
+            )
+        ):
+            raise EvidenceBundleError(
+                "Evidence bundle 'vault_evidence.target_mutf8_sha256' must contain 64-char hex SHA-256 digests."
+            )
 
     actual_sha = compute_file_sha256(apk_path)
     if expected_sha != actual_sha:

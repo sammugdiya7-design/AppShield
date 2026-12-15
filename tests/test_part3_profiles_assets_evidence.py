@@ -1,7 +1,6 @@
 """Regression tests for Part 3: FR-021 profiles, FR-023 asset vault, evidence trust, and concurrency."""
 
 import concurrent.futures
-import json
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
