@@ -44,7 +44,7 @@ from appshield.native_integrity import (
     NativeIntegrityError,
     parse_native_integrity_manifest,
 )
-from appshield.signing import SigningError, verify_apk_signature
+from appshield.signing import SigningError, verify_artifact_signature
 
 NATIVE_INTEGRITY_ASSET_PATH = "assets/appshield_native_integrity.json"
 
@@ -1283,41 +1283,51 @@ def verify_licensing_and_authenticity_artifacts(
             {},
         )
 
-    # 1. Verify signing cert from packaged APK
+    # 1. Verify signing cert from packaged APK/AAB
     actual_cert: str | None = None
     sig_ok = False
-    if apksigner_path is not None:
+    is_aab = apk_path.suffix.lower() == ".aab"
+    if apksigner_path is not None or is_aab:
         try:
-            sig_res = verify_apk_signature(apk_path, apksigner_path)
+            sig_res = verify_artifact_signature(apk_path, apksigner_path=apksigner_path)
             sig_ok = bool(sig_res.is_valid)
             if sig_res.signer_cert_sha256:
                 actual_cert = sig_res.signer_cert_sha256.lower()
         except SigningError as exc:
-            auth_notes.append(f"apksigner check failed: {exc}")
+            auth_notes.append(f"artifact signature check failed: {exc}")
     elif expected_cert_sha256:
         actual_cert = expected_cert_sha256.lower()
         sig_ok = True
 
+    def _resolve_asset(names_set: set[str], rel: str) -> str | None:
+        if rel in names_set:
+            return rel
+        return next(
+            (n for n in sorted(names_set) if n.endswith(f"/{rel}")),
+            None,
+        )
+
     with zipfile.ZipFile(apk_path, "r") as zf:
         names = set(zf.namelist())
-        has_pub = LICENSE_PUBKEY_ASSET_PATH in names
-        has_lic = LICENSE_ASSET_PATH in names
-        has_srv = SERVER_AUTH_CONFIG_ASSET_PATH in names
-        has_nat_int = NATIVE_INTEGRITY_ASSET_PATH in names
+        pub_entry = _resolve_asset(names, LICENSE_PUBKEY_ASSET_PATH)
+        lic_entry = _resolve_asset(names, LICENSE_ASSET_PATH)
+        srv_entry = _resolve_asset(names, SERVER_AUTH_CONFIG_ASSET_PATH)
+        nat_int_entry = _resolve_asset(names, NATIVE_INTEGRITY_ASSET_PATH)
+        has_pub = pub_entry is not None
+        has_lic = lic_entry is not None
+        has_srv = srv_entry is not None
 
         pub_b64: str | None = None
-        if has_pub:
+        if pub_entry is not None:
             try:
-                pub_b64 = normalize_public_key_b64(
-                    zf.read(LICENSE_PUBKEY_ASSET_PATH).decode("utf-8")
-                )
+                pub_b64 = normalize_public_key_b64(zf.read(pub_entry).decode("utf-8"))
             except (LicensingError, UnicodeDecodeError) as exc:
                 lic_notes.append(f"Invalid packaged public key: {exc}")
 
         lic_status: LicenseRuntimeStatus = "MISSING"
         claims: LicenseClaims | None = None
-        if has_lic and pub_b64 is not None:
-            raw_lic = zf.read(LICENSE_ASSET_PATH).decode("utf-8", errors="replace")
+        if lic_entry is not None and pub_b64 is not None:
+            raw_lic = zf.read(lic_entry).decode("utf-8", errors="replace")
             lic_status, claims, v_reasons = verify_signed_license_text(
                 raw_lic,
                 public_key_b64=pub_b64,
@@ -1333,10 +1343,10 @@ def verify_licensing_and_authenticity_artifacts(
             )
 
         nat_int_ok = True
-        if has_nat_int:
+        if nat_int_entry is not None:
             try:
                 nat_manifest = parse_native_integrity_manifest(
-                    zf.read(NATIVE_INTEGRITY_ASSET_PATH).decode("utf-8")
+                    zf.read(nat_int_entry).decode("utf-8")
                 )
                 if (
                     actual_cert

@@ -666,6 +666,7 @@ class AabSignatureVerificationResult:
     is_valid: bool
     jar_verified: bool = False
     signer_certificate_dn: str | None = None
+    signer_cert_sha256: str | None = None
     errors: list[str] = field(default_factory=list)
     raw_output: str = ""
 
@@ -732,13 +733,63 @@ def verify_aab_signature(
             f"jarsigner verification failed (exit {proc.returncode}): {output.strip()[:400]}"
         )
 
+    signer_sha256: str | None = None
+    if is_valid:
+        kt_tool = find_keytool()
+        if kt_tool is not None:
+            try:
+                kt_proc = subprocess.run(
+                    [str(kt_tool), "-printcert", "-jarfile", str(resolved)],
+                    env=build_safe_env(),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                m_sha = re.search(
+                    r"SHA256:\s*([0-9A-Fa-f:]{64,95})", kt_proc.stdout or ""
+                )
+                if m_sha:
+                    signer_sha256 = m_sha.group(1).replace(":", "").lower()
+            except (subprocess.SubprocessError, OSError):
+                signer_sha256 = None
+
     return AabSignatureVerificationResult(
         is_valid=is_valid,
         jar_verified=jar_verified,
         signer_certificate_dn=signer_dn,
+        signer_cert_sha256=signer_sha256,
         errors=errors,
         raw_output=output,
     )
+
+
+def verify_artifact_signature(
+    artifact_path: Path,
+    apksigner_path: Path | None = None,
+    jarsigner_path: Path | None = None,
+) -> ApkSignatureVerificationResult:
+    """Verify signature of either an APK (`apksigner`) or an AAB (`jarsigner`)."""
+    from appshield.artifacts import ArtifactTypeError, detect_artifact_kind
+
+    resolved = artifact_path.resolve()
+    is_aab = False
+    if resolved.is_file():
+        try:
+            is_aab = detect_artifact_kind(resolved) == "aab"
+        except ArtifactTypeError:
+            is_aab = resolved.suffix.lower() == ".aab"
+    if is_aab:
+        aab_ver = verify_aab_signature(resolved, jarsigner_path=jarsigner_path)
+        return ApkSignatureVerificationResult(
+            is_valid=aab_ver.is_valid,
+            v1_scheme_signed=aab_ver.jar_verified,
+            signer_certificate_dn=aab_ver.signer_certificate_dn,
+            signer_cert_sha256=aab_ver.signer_cert_sha256,
+            errors=aab_ver.errors,
+            raw_output=aab_ver.raw_output,
+        )
+    return verify_apk_signature(resolved, apksigner_path=apksigner_path)
 
 
 def sign_aab(
@@ -919,6 +970,7 @@ def sign_and_verify_aab(
             is_valid=aab_ver.is_valid,
             v1_scheme_signed=aab_ver.jar_verified,
             signer_certificate_dn=aab_ver.signer_certificate_dn,
+            signer_cert_sha256=aab_ver.signer_cert_sha256,
             errors=aab_ver.errors,
             raw_output=aab_ver.raw_output,
         ),

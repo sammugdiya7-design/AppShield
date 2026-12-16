@@ -28,7 +28,7 @@ from appshield.native_discovery import (
     NativeProjectDiscoveryReport,
     inspect_packaged_native_libraries,
 )
-from appshield.signing import SigningError, verify_apk_signature
+from appshield.signing import SigningError, verify_artifact_signature
 
 NATIVE_INTEGRITY_SCHEMA_VERSION = "1.0"
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -264,7 +264,7 @@ def build_native_integrity_manifest(
 
     cert_sha256: str | None = None
     try:
-        sig_res = verify_apk_signature(resolved)
+        sig_res = verify_artifact_signature(resolved)
         if sig_res.is_valid and sig_res.signer_cert_sha256:
             cert_sha256 = sig_res.signer_cert_sha256
     except (SigningError, OSError):
@@ -384,7 +384,7 @@ def verify_native_integrity(
     actual_cert: str | None = actual_cert_sha256_override
     if actual_cert is None and manifest.signing_cert_sha256 is not None:
         try:
-            sig_res = verify_apk_signature(resolved)
+            sig_res = verify_artifact_signature(resolved)
             if sig_res.is_valid:
                 actual_cert = sig_res.signer_cert_sha256
         except (SigningError, OSError) as exc:
