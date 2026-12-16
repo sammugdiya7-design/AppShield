@@ -5,13 +5,14 @@
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-AppShield is a local-first, offline-by-default CLI for hardening and verifying Android release APKs. It stages your Gradle project into an isolated temporary directory, leaves the original source tree untouched, applies layered build-time protections, and verifies the compiled binary against objective checks before exporting an artifact.
+AppShield is a local-first, offline-by-default CLI for hardening and verifying Android release APKs and Android App Bundles (`.aab`). It stages your Gradle project into an isolated temporary directory, leaves the original source tree untouched, applies layered build-time protections, and verifies the compiled binary against objective checks before exporting an artifact.
 
 It is built for Android developers and security engineers who want verifiable R8, string, asset, native, and licensing protections without cloud build plugins or automatic telemetry.
 
 ## Features
 
-- **Gradle and R8 orchestration**: Validates release tasks, enforces source-tree SHA-256 immutability, injects R8 rules, aligns with `zipalign`, and signs with `apksigner` using environment-variable passwords (`env:`).
+- **Gradle and R8 orchestration**: Validates release tasks (`assembleRelease`, `bundleRelease`), enforces source-tree SHA-256 immutability, injects R8 rules, aligns/signs APKs with `zipalign`/`apksigner` or signs `.aab` bundles with `jarsigner` using environment-variable passwords (`env:`).
+- **Android App Bundle (`.aab`) and `bundletool` support**: Inspects `BundleConfig.pb`, multi-module DEX, native `.so`, and assets (`CHK-AAB-01`), supports `play_app_signing_cert_sha256`, and integrates with standalone `bundletool-all-1.17.2.jar` (`--bundletool`) for `validate`, `build-apks`, and `install-apks`.
 - **String and asset vaults**: Encrypts targeted strings pre-R8 with OW2 ASM 9.2 (`AES/GCM/NoPadding`) and encrypts selected `assets/` files into `.enc` blobs readable in memory via `AppShieldAssetVault.openAsset`.
 - **Native and JNI hardening**: Discovers CMake and `ndk-build` modules, applies `-fvisibility=hidden`, `--exclude-libs,ALL`, and `--version-script`, retains private unstripped symbols via `--native-symbols-out`, and verifies JNI bindings across R8.
 - **ELF, 16 KB, and integrity checks**: Inspects ELF32/ELF64 headers, `PT_LOAD` and `PT_GNU_RELRO` 16 KB alignment, APK ZIP alignment, and per-ABI native SHA-256 manifests.
@@ -59,10 +60,11 @@ appshield license sign \
   --out appshield_license.json
 ```
 
-Protect a release APK using a config file (and optionally a protection profile):
+Protect a release APK or Android App Bundle (`.aab`) using a config file (and optionally a protection profile):
 
 ```bash
 appshield protect -c appshield.yaml --profile maximum --output-dir dist/protected --mapping-out mapping.txt --native-symbols-out native_symbols
+appshield protect -c appshield.yaml --format aab --output-dir dist/protected --mapping-out mapping.txt --native-symbols-out native_symbols
 ```
 
 First-time builds that need uncached Gradle or Kotlin plugins require explicit `--allow-network-dependencies`; subsequent builds run with Gradle `--offline` by default.

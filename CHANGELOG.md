@@ -2,6 +2,27 @@
 
 All notable changes to AppShield are documented in this file.
 
+## [0.2.0] — Android App Bundle (AAB) & Compatibility Expansion (v0.2.0-dev)
+
+> **Status**: Development candidate on `v0.2.0-dev` (unreleased).
+
+### Added
+- **System I (Android App Bundle `.aab` Support)**:
+  - Added `appshield/artifacts.py` (`detect_artifact_kind`, `describe_artifact`) distinguishing `apk`, `aab`, `apks`, and `split_apk`.
+  - Added `appshield/aab.py` (`inspect_aab`, `inspect_aab_dex`, `inspect_aab_dex_raw_strings`, `inspect_aab_dex_vault_evidence`) for pure-Python inspection of `BundleConfig.pb`, multi-module `*/dex/classes*.dex`, `*/lib/<abi>/*.so`, and assets.
+  - Added `android.artifact_format: apk|aab` and `android.signing.play_app_signing_cert_sha256` to `appshield/config.py`, plus `--format {apk,aab}` on `appshield protect`.
+  - Added `locate_build_aab`, `validate_aab_file` (`appshield/gradle.py`), `find_jarsigner`, `sign_aab`, `verify_aab_signature`, `sign_and_verify_aab` (`appshield/signing.py`), and `CHK-AAB-01` (`appshield/verify.py`).
+  - Updated `appshield/dex.py`, `appshield/native_discovery.py`, `appshield/asset_vault.py`, and `appshield/evidence_bundle.py` to support `.aab` archives (`<module>/dex/`, `<module>/lib/`, `<module>/assets/`, `BUNDLE-METADATA/` filtering).
+- **System J (`bundletool` Integration)**:
+  - Added `appshield/bundletool.py` (`BUNDLETOOL_PINNED_VERSION = "1.17.2"`) for `bundletool` discovery, `validate`, `build-apks` (`universal`, `default`, `device_spec`), `get-device-spec`, and `install-apks`, with offline missing-tool diagnostics in `appshield doctor` and `--bundletool <PATH>` on `appshield protect`.
+- **System K & L (Modern Toolchain & Framework Assessment)**:
+  - Updated `appshield/doctor.py` to accept Android SDK Platform 34+ (`android-34`, `android-36`, `android-36.1`) and Build-Tools 34.0.0+ (`34.0.0`, `36.0.0`).
+  - Verified local Flutter `3.44.6` / Dart `3.12.2` and Node.js `v24.13.0` availability for Android wrapper compatibility assessment.
+
+### Known Limitations (v0.2.0-dev)
+- Standalone `bundletool-all-1.17.2.jar` is not installed locally (acquisition requires network authorization from `https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar`); `bundletool` commands are unit/mock-tested while `.aab` `bundleRelease`, `jarsigner`, `CHK-AAB-01`, `CHK-NAT-01`, `CHK-JNI-01`, `CHK-NAT-INT`, and standalone `verify` are live-verified.
+- Physical ARM64 hardware runtime, 16 KB `ps16k` runtime, live Play Integrity, hosted backend, FR-022 numeric/TEE scope, FR-030 (iOS), and FR-031 (Windows) remain deferred.
+
 ## [0.1.0] — Release Candidate (Controlled Release Readiness)
 
 > **Status**: Unreleased / Controlled Release Candidate (`READY WITH DOCUMENTED LIMITATIONS`).

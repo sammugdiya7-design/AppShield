@@ -17,14 +17,13 @@ progress:
 See: `MEMORY.md` (root operational memory) and `.planning/PROJECT.md` (updated 2026-10-24)
 
 **Core value:** The developer's original source code and signing credentials remain completely untouched and local, while production application binaries undergo verifiable, reproducible multi-layer code protection with honest, auditable security reporting.  
-**Current focus:** Final Delivery Parts 1–3 Complete Within Offline & Hardware Scope — `0.1.0` Release Candidate (`READY WITH DOCUMENTED OWNER ACTIONS`; Production `v1.0` NOT READY)
+**Current focus:** AppShield `v0.2.0-dev` — Android App Bundle (`.aab`), `bundletool`, and Toolchain Compatibility Expansion  
 
 ## Current Position
 
-Phase: 4 of 7 (Android Systems A–H + Part 1–3 Final Delivery Complete Within Verified Scope; Phases 5–6 iOS/Windows Deferred)  
-Plan: Final Requirement Closure (`475 passed`, `86%` coverage; FR-021, FR-023 live-verified, Kotlin `1.9.22` `.kt` verified offline & live)  
-Status: Systems A–F, FR-021 (`--profile standard|enhanced|maximum`), FR-023 (`vault_assets` AES-256-GCM + live `Pixel_7` `openAsset` decryption & `FileNotFoundException` handling), `ReferenceAuthorizationServer` (`appshield/server_auth.py`), portable `.evidence.json` provenance, and Kotlin `1.9.22` `.kt` protection (cached via `--allow-network-dependencies`, then `--offline` + live `Pixel_7`) verified. Outstanding v1.0 blockers: `FND-SYS-E-01` (`HIGH`) / `FND-SYS-D-01` (`MEDIUM`) require hosted TLS 1.3 backend + live Play Integrity, physical ARM64 runtime, 16 KB `ps16k` runtime, live Frida resistance, FR-022 numeric/TEE scope, FR-030 (iOS), FR-031 (Windows), and `SECURITY.md` owner contact email.  
-Last activity: 2026-12-15 — Completed Final Delivery Parts 1–3 implementation, Android validation, and release artifact preparation.
+Phase: 4 of 7 (Android Systems A–J Complete Within Offline & Hardware Scope; Phases 5–6 iOS/Windows Deferred)  
+Plan: `v0.2.0-dev` branch (`master` preserved at `v0.1.0` `66c15a9`): Systems I (`.aab` `bundleRelease`, `jarsigner`, `CHK-AAB-01`, multi-module DEX/native/asset inspection, `play_app_signing_cert_sha256`), J (`bundletool` `1.17.2` discovery & `validate`/`build-apks`/`get-device-spec`/`install-apks`), K (SDK Platform `34+` / Build-Tools `34.0.0+` / Gradle `8.2+`), and L (Flutter `3.44.6` / Node `v24.13.0` local readiness assessment) implemented. Real offline `.apk` + `.aab` `bundleRelease` + `jarsigner` + `CHK-AAB-01` + `CHK-NAT-01` + `CHK-JNI-01` + `CHK-NAT-INT` + standalone `verify` verified on `native_jni_sample`. Standalone `bundletool-all-1.17.2.jar` not locally cached (requires network authorization).  
+Last activity: 2026-12-16 — Implemented v0.2.0 Systems I–L on `v0.2.0-dev`.
 
 Progress: [████████░░] 75%
 
