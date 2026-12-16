@@ -125,10 +125,13 @@ If `--evidence-public-key` is omitted, AppShield classifies the sidecar as `UNVE
 ## Compatibility
 
 - **Verified Android toolchains**:
-  - `AGP 8.2.2` + `Gradle 8.2` + `Kotlin 1.9.22` + `OpenJDK 17` + `compileSdk 34` (APK & AAB, offline-verified, `x86_64` emulator runtime-verified).
-  - `AGP 8.7.3` + `Gradle 8.9` + `Kotlin 2.0.21` + `OpenJDK 17` + `compileSdk 36` (APK & AAB with String Vault, offline-verified after cache warm-up).
-- **Supported artifacts**: Release APKs (`assemble*Release*`) and Android App Bundles (`bundle*Release*` `.aab`, `jarsigner` signing, `CHK-AAB-01`, `bundletool 1.17.2` `validate` / `build-apks` / `install-apks`), Java, Kotlin `.kt`, Groovy or Kotlin DSL, multi-module layouts, and dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake builds.
+  - `AGP 8.2.2` + `Gradle 8.2` + `Kotlin 1.9.22` + `OpenJDK 17` + `compileSdk 34` (APK & AAB, offline-verified, `x86_64` emulator runtime-verified across Systems A–E).
+  - `AGP 8.7.3` + `Gradle 8.9` + `Kotlin 2.0.21` + `OpenJDK 17` + `compileSdk 36` (APK & AAB with String Vault, offline-verified and `x86_64` emulator runtime-verified; Jetpack Compose `2.0.21` AAB offline-verified).
+- **Verified project layouts**: Standard `:app`, `:app` + `:corelib` library module, product-flavor release variants (`bundleProRelease` / `proRelease`), dynamic-feature `:feature_pay` AAB (with R8; System B Vault requires single-module/base targeting), and dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake builds.
+- **Supported artifacts & signing**: Release APKs (`assemble*Release*`) and Android App Bundles (`bundle*Release*` `.aab`, `jarsigner` upload signing, `CHK-AAB-01`, `bundletool 1.17.2` `validate` / `build-apks` / `install-apks`). When distributing via Google Play App Signing, set `android.signing.play_app_signing_cert_sha256` to the final Play distribution certificate SHA-256 (distinct from the local upload key).
+- **Bundletool setup**: Place `bundletool-all-1.17.2.jar` in `~/.appshield_cache/bundletool/`, set `APPSHIELD_BUNDLETOOL_PATH`, or pass `--bundletool <path>`. Run `appshield doctor` to verify discovery.
 - **Framework scope**: Android wrapper projects (such as Flutter Android wrappers) can expose prebuilt `.so` binaries (`libapp.so`, `libflutter.so`) to System C ELF checks, but Dart/JS application code is not protected by R8 or the String Vault; Flutter's `includeBuild` + AGP `9.0.1` wrapper layout and React Native CLI were not built end-to-end.
+- **Migrating from v0.1.0**: Existing APK `appshield.yaml` configs work unchanged (`artifact_format: apk` is the default). To produce a protected `.aab`, pass `--format aab` (or set `android.artifact_format: aab` and `android.gradle_task: bundleRelease`).
 - **Module exclusions**: `exclude_modules` and `exclude_packages` keep third-party and excluded modules out of transform scope.
 - **Unsupported**: `debug` builds, standalone precompiled APKs without Gradle source context, and iOS (`FR-030`) / Windows (`FR-031`) targets (deferred).
 
