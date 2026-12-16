@@ -17,6 +17,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -242,33 +243,44 @@ def build_apks_from_aab(
             )
         cmd.append(f"--device-spec={device_spec_path.resolve()}")
 
-    if signing_config is not None and signing_config.enabled:
-        if (
-            signing_config.keystore_path is None
-            or not signing_config.key_alias
-            or not signing_config.keystore_password_env
-            or not signing_config.key_password_env
-        ):
-            raise BundletoolError(
-                "Signing is enabled, but keystore_path, key_alias, or password env vars are incomplete."
+    with tempfile.TemporaryDirectory(prefix="appshield_bt_pw_") as pw_dir:
+        if signing_config is not None and signing_config.enabled:
+            if (
+                signing_config.keystore_path is None
+                or not signing_config.key_alias
+                or not signing_config.keystore_password_env
+                or not signing_config.key_password_env
+            ):
+                raise BundletoolError(
+                    "Signing is enabled, but keystore_path, key_alias, or password env vars are incomplete."
+                )
+            ks_pw = os.environ.get(signing_config.keystore_password_env, "")
+            key_pw = os.environ.get(signing_config.key_password_env, "")
+            if not ks_pw or not key_pw:
+                raise BundletoolError(
+                    "Signing is enabled, but keystore/key password environment variables are unset or empty."
+                )
+            ks_pw_file = Path(pw_dir) / "ks.pass"
+            key_pw_file = Path(pw_dir) / "key.pass"
+            ks_pw_file.write_text(ks_pw, encoding="utf-8")
+            key_pw_file.write_text(key_pw, encoding="utf-8")
+            cmd.extend(
+                [
+                    f"--ks={signing_config.keystore_path.resolve()}",
+                    f"--ks-key-alias={signing_config.key_alias}",
+                    f"--ks-pass=file:{ks_pw_file}",
+                    f"--key-pass=file:{key_pw_file}",
+                ]
             )
-        cmd.extend(
-            [
-                f"--ks={signing_config.keystore_path.resolve()}",
-                f"--ks-key-alias={signing_config.key_alias}",
-                f"--ks-pass=env:{signing_config.keystore_password_env}",
-                f"--key-pass=env:{signing_config.key_password_env}",
-            ]
-        )
 
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        shell=False,
-        check=False,
-    )
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            shell=False,
+            check=False,
+        )
     if proc.returncode != 0 or not resolved_out.is_file():
         raise BundletoolError(
             f"bundletool build-apks failed (exit {proc.returncode}): {proc.stderr.strip()}"
