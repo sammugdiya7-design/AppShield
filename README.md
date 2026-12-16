@@ -124,9 +124,13 @@ If `--evidence-public-key` is omitted, AppShield classifies the sidecar as `UNVE
 
 ## Compatibility
 
-- **Supported**: Android Gradle projects (`gradlew` or system `gradle` `8.2+`, AGP `8.2.2`, `minifyEnabled true`, `assemble*Release*` APK tasks) using Java, Kotlin `.kt` (`1.9.22`), Groovy or Kotlin DSL, multi-module layouts, and dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake builds.
+- **Verified Android toolchains**:
+  - `AGP 8.2.2` + `Gradle 8.2` + `Kotlin 1.9.22` + `OpenJDK 17` + `compileSdk 34` (APK & AAB, offline-verified, `x86_64` emulator runtime-verified).
+  - `AGP 8.7.3` + `Gradle 8.9` + `Kotlin 2.0.21` + `OpenJDK 17` + `compileSdk 36` (APK & AAB with String Vault, offline-verified after cache warm-up).
+- **Supported artifacts**: Release APKs (`assemble*Release*`) and Android App Bundles (`bundle*Release*` `.aab`, `jarsigner` signing, `CHK-AAB-01`, `bundletool 1.17.2` `validate` / `build-apks` / `install-apks`), Java, Kotlin `.kt`, Groovy or Kotlin DSL, multi-module layouts, and dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake builds.
+- **Framework scope**: Android wrapper projects (such as Flutter Android wrappers) can expose prebuilt `.so` binaries (`libapp.so`, `libflutter.so`) to System C ELF checks, but Dart/JS application code is not protected by R8 or the String Vault; Flutter's `includeBuild` + AGP `9.0.1` wrapper layout and React Native CLI were not built end-to-end.
 - **Module exclusions**: `exclude_modules` and `exclude_packages` keep third-party and excluded modules out of transform scope.
-- **Unsupported**: Android App Bundles (`bundle*` / `.aab`), `debug` builds, standalone precompiled APKs without Gradle source context, and iOS (`FR-030`) / Windows (`FR-031`) targets (deferred).
+- **Unsupported**: `debug` builds, standalone precompiled APKs without Gradle source context, and iOS (`FR-030`) / Windows (`FR-031`) targets (deferred).
 
 ## Limitations
 
@@ -142,7 +146,7 @@ Client-side protections running on user-controlled devices raise the reverse-eng
 - [docs/EXAMPLES.md](docs/EXAMPLES.md) — End-to-end configuration, profiles, and troubleshooting
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Technical architecture and subsystem boundaries
 - [PRD.md](PRD.md) — Product requirements and completion status
-- [CHANGELOG.md](CHANGELOG.md) — Release history for `0.1.0`
+- [CHANGELOG.md](CHANGELOG.md) — Release history for `0.1.0` and `0.2.0`
 - [docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md](docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md) — Independent adversarial attack audit
 - [docs/FINAL_PRODUCTION_READINESS_AUDIT.md](docs/FINAL_PRODUCTION_READINESS_AUDIT.md) — System G readiness assessment
 

@@ -22,7 +22,7 @@ See: `MEMORY.md` (root operational memory) and `.planning/PROJECT.md` (updated 2
 ## Current Position
 
 Phase: 4 of 7 (Android Systems A–J Complete Within Offline & Hardware Scope; Phases 5–6 iOS/Windows Deferred)  
-Plan: `v0.2.0-dev` branch (`master` preserved at `v0.1.0` `66c15a9`): Systems I (`.aab` `bundleRelease`, `jarsigner`, `CHK-AAB-01`, multi-module DEX/native/asset inspection, `play_app_signing_cert_sha256`), J (`bundletool` `1.17.2` discovery & `validate`/`build-apks`/`get-device-spec`/`install-apks`), K (SDK Platform `34+` / Build-Tools `34.0.0+` / Gradle `8.2+`), and L (Flutter `3.44.6` / Node `v24.13.0` local readiness assessment) implemented. Real offline `.apk` + `.aab` `bundleRelease` + `jarsigner` + `CHK-AAB-01` + `CHK-NAT-01` + `CHK-JNI-01` + `CHK-NAT-INT` + standalone `verify` verified on `native_jni_sample`. Standalone `bundletool-all-1.17.2.jar` not locally cached (requires network authorization).  
+Plan: `v0.2.0-dev` branch (`master` preserved at `v0.1.0` `66c15a9`): Systems I–L complete and verified (`488 passed`, `86%` coverage). Live `bundletool 1.17.2` (`validate`, universal `.apks`, device-spec split `.apks`, `install-apks`, `Pixel_7` runtime launch), `AGP 8.7.3 + Gradle 8.9 + Kotlin 2.0.21 + compileSdk 36` offline APK & AAB builds with System B Vault, and Flutter `3.44.6` wrapper assessment completed.  
 Last activity: 2026-12-16 — Implemented v0.2.0 Systems I–L on `v0.2.0-dev`.
 
 Progress: [████████░░] 75%

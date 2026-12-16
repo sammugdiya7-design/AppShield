@@ -19,8 +19,12 @@ All notable changes to AppShield are documented in this file.
   - Updated `appshield/doctor.py` to accept Android SDK Platform 34+ (`android-34`, `android-36`, `android-36.1`) and Build-Tools 34.0.0+ (`34.0.0`, `36.0.0`).
   - Verified local Flutter `3.44.6` / Dart `3.12.2` and Node.js `v24.13.0` availability for Android wrapper compatibility assessment.
 
+### Verified in v0.2.0-dev
+- **Live `bundletool 1.17.2` validation**: Acquired official `bundletool-all-1.17.2.jar`, verified `bundletool validate` (`exit_code=0`), universal `.apks` generation + `appshield verify universal.apk` (`rc=0`), `Pixel_7` (`sdkVersion: 37`) `get-device-spec`, device-targeted split `.apks` (`splits/base-master.apk`, `splits/base-x86_64.apk`), `bundletool install-apks`, cold launch (`Status: ok`, `pid=2926`), and AAB + APKS hash binding in `.evidence.json`.
+- **Modern Android toolchain**: Validated `AGP 8.7.3` + `Gradle 8.9` + `Kotlin 2.0.21` + `compileSdk 36` + `OpenJDK 17` + System B String Vault across online cache warm-up, offline APK (`assembleRelease`), and offline AAB (`bundleRelease`, `VERIFIED PROTECTED (R8 + System B Vault)`).
+- **Framework assessment**: Assessed Flutter `3.44.6` / Dart `3.12.2` Android wrapper layout (`includeBuild`, AGP `9.0.1`, Kotlin `2.3.20`, `gradle-9.1.0-all.zip`, Dart AOT `libapp.so` outside R8/Vault scope) and verified React Native CLI is not installed.
+
 ### Known Limitations (v0.2.0-dev)
-- Standalone `bundletool-all-1.17.2.jar` is not installed locally (acquisition requires network authorization from `https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar`); `bundletool` commands are unit/mock-tested while `.aab` `bundleRelease`, `jarsigner`, `CHK-AAB-01`, `CHK-NAT-01`, `CHK-JNI-01`, `CHK-NAT-INT`, and standalone `verify` are live-verified.
 - Physical ARM64 hardware runtime, 16 KB `ps16k` runtime, live Play Integrity, hosted backend, FR-022 numeric/TEE scope, FR-030 (iOS), and FR-031 (Windows) remain deferred.
 
 ## [0.1.0] — Release Candidate (Controlled Release Readiness)
