@@ -1242,7 +1242,9 @@ def extract_apk_native_method_details(apk_path: Path) -> list[DexNativeMethod]:
     results: list[DexNativeMethod] = []
     with zipfile.ZipFile(resolved, "r") as zf:
         dex_names = sorted(
-            n for n in zf.namelist() if re.fullmatch(r"classes\d*\.dex", n)
+            n
+            for n in zf.namelist()
+            if re.fullmatch(r"(?:[^/]+/dex/)?classes\d*\.dex", n)
         )
         for dex_name in dex_names:
             results.extend(extract_dex_native_method_details(zf.read(dex_name)))

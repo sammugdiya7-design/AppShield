@@ -24,7 +24,12 @@ from pathlib import Path
 from typing import Literal
 
 from appshield.config import SigningConfig
-from appshield.gradle import build_safe_env, redact_secrets, validate_apk_file
+from appshield.gradle import (
+    build_safe_env,
+    redact_secrets,
+    validate_aab_file,
+    validate_apk_file,
+)
 
 SignatureType = Literal["unsigned", "test_signed", "production_signed"]
 
@@ -651,6 +656,331 @@ def verify_apk_signature(
         warnings=warnings,
         errors=errors,
         raw_output=output,
+    )
+
+
+@dataclass(frozen=True)
+class AabSignatureVerificationResult:
+    """Result of jarsigner signature verification on an Android App Bundle."""
+
+    is_valid: bool
+    jar_verified: bool = False
+    signer_certificate_dn: str | None = None
+    signer_cert_sha256: str | None = None
+    errors: list[str] = field(default_factory=list)
+    raw_output: str = ""
+
+
+def find_jarsigner(custom_path: Path | None = None) -> Path | None:
+    """Locate the jarsigner executable via custom path, JAVA_HOME, or PATH."""
+    if custom_path is not None and custom_path.is_file():
+        return custom_path.resolve()
+
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        tool_name = "jarsigner.exe" if sys.platform == "win32" else "jarsigner"
+        candidate = Path(java_home) / "bin" / tool_name
+        if candidate.is_file():
+            return candidate.resolve()
+
+    which_result = shutil.which("jarsigner")
+    if which_result:
+        return Path(which_result).resolve()
+
+    return None
+
+
+def verify_aab_signature(
+    aab_path: Path,
+    jarsigner_path: Path | None = None,
+) -> AabSignatureVerificationResult:
+    """Verify an AAB JAR signature using `jarsigner -verify -verbose -certs`."""
+    resolved = aab_path.resolve()
+    validate_aab_file(resolved)
+
+    tool = find_jarsigner(jarsigner_path)
+    if tool is None:
+        return AabSignatureVerificationResult(
+            is_valid=False,
+            errors=["JDK 'jarsigner' tool was not found to verify AAB signature."],
+        )
+
+    cmd = [str(tool), "-verify", "-verbose", "-certs", str(resolved)]
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=build_safe_env(),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except (subprocess.SubprocessError, OSError) as e:
+        return AabSignatureVerificationResult(
+            is_valid=False,
+            errors=[f"Failed to execute jarsigner -verify: {e}"],
+        )
+
+    output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    jar_verified = "jar verified." in output.lower()
+    is_valid = proc.returncode == 0 and jar_verified
+    dn_match = re.search(r"X\.509,\s*(.+)", output)
+    signer_dn = dn_match.group(1).strip() if dn_match else None
+
+    errors: list[str] = []
+    if not is_valid:
+        errors.append(
+            f"jarsigner verification failed (exit {proc.returncode}): {output.strip()[:400]}"
+        )
+
+    signer_sha256: str | None = None
+    if is_valid:
+        kt_tool = find_keytool()
+        if kt_tool is not None:
+            try:
+                kt_proc = subprocess.run(
+                    [str(kt_tool), "-printcert", "-jarfile", str(resolved)],
+                    env=build_safe_env(),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                m_sha = re.search(
+                    r"SHA256:\s*([0-9A-Fa-f:]{64,95})", kt_proc.stdout or ""
+                )
+                if m_sha:
+                    signer_sha256 = m_sha.group(1).replace(":", "").lower()
+            except (subprocess.SubprocessError, OSError):
+                signer_sha256 = None
+
+    return AabSignatureVerificationResult(
+        is_valid=is_valid,
+        jar_verified=jar_verified,
+        signer_certificate_dn=signer_dn,
+        signer_cert_sha256=signer_sha256,
+        errors=errors,
+        raw_output=output,
+    )
+
+
+def verify_artifact_signature(
+    artifact_path: Path,
+    apksigner_path: Path | None = None,
+    jarsigner_path: Path | None = None,
+) -> ApkSignatureVerificationResult:
+    """Verify signature of either an APK (`apksigner`) or an AAB (`jarsigner`)."""
+    from appshield.artifacts import ArtifactTypeError, detect_artifact_kind
+
+    resolved = artifact_path.resolve()
+    is_aab = False
+    if resolved.is_file():
+        try:
+            is_aab = detect_artifact_kind(resolved) == "aab"
+        except ArtifactTypeError:
+            is_aab = resolved.suffix.lower() == ".aab"
+    if is_aab:
+        aab_ver = verify_aab_signature(resolved, jarsigner_path=jarsigner_path)
+        return ApkSignatureVerificationResult(
+            is_valid=aab_ver.is_valid,
+            v1_scheme_signed=aab_ver.jar_verified,
+            signer_certificate_dn=aab_ver.signer_certificate_dn,
+            signer_cert_sha256=aab_ver.signer_cert_sha256,
+            errors=aab_ver.errors,
+            raw_output=aab_ver.raw_output,
+        )
+    return verify_apk_signature(resolved, apksigner_path=apksigner_path)
+
+
+def sign_aab(
+    unsigned_aab: Path,
+    output_aab: Path,
+    keystore_path: Path,
+    key_alias: str,
+    keystore_password_env: str,
+    key_password_env: str | None = None,
+    jarsigner_path: Path | None = None,
+    is_production: bool = False,
+    allow_production_signing: bool = False,
+    overwrite: bool = False,
+) -> Path:
+    """Sign an Android App Bundle (.aab) using JDK jarsigner."""
+    if is_production and not allow_production_signing:
+        raise ProductionSigningError(
+            "Production AAB signing is disabled by policy unless --allow-production-signing is set."
+        )
+
+    in_resolved = unsigned_aab.resolve()
+    validate_aab_file(in_resolved)
+
+    ks_resolved = keystore_path.resolve()
+    if not ks_resolved.is_file():
+        raise SigningCredentialError(f"Keystore file does not exist: '{ks_resolved}'.")
+
+    ks_pass = os.environ.get(keystore_password_env)
+    if not ks_pass:
+        raise SigningCredentialError(
+            f"Missing keystore password environment variable '{keystore_password_env}'."
+        )
+
+    effective_key_env = key_password_env or keystore_password_env
+    key_pass = os.environ.get(effective_key_env)
+    if not key_pass:
+        raise SigningCredentialError(
+            f"Missing key password environment variable '{effective_key_env}'."
+        )
+
+    tool = find_jarsigner(jarsigner_path)
+    if tool is None:
+        raise SigningToolchainMissingError(
+            "JDK 'jarsigner' tool was not found to sign the Android App Bundle."
+        )
+
+    out_resolved = output_aab.resolve()
+    out_resolved.parent.mkdir(parents=True, exist_ok=True)
+    if out_resolved.exists() and not overwrite:
+        raise FileExistsError(
+            f"Target signed AAB already exists: '{out_resolved}'. Use overwrite=True to replace."
+        )
+
+    cmd = [
+        str(tool),
+        "-sigalg",
+        "SHA256withRSA",
+        "-digestalg",
+        "SHA-256",
+        "-keystore",
+        str(ks_resolved),
+        "-storepass:env",
+        keystore_password_env,
+        "-keypass:env",
+        effective_key_env,
+        "-signedjar",
+        str(out_resolved),
+        str(in_resolved),
+        key_alias,
+    ]
+    extra_env = {
+        keystore_password_env: ks_pass,
+        effective_key_env: key_pass,
+    }
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=build_safe_env(extra_env=extra_env),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+    except (subprocess.SubprocessError, OSError) as e:
+        raise SigningError(f"Failed to execute jarsigner: {e}") from e
+
+    if proc.returncode != 0:
+        raise SigningError(
+            f"jarsigner failed with exit code {proc.returncode}: "
+            f"{(proc.stderr or proc.stdout or '').strip()[:600]}"
+        )
+
+    validate_aab_file(out_resolved)
+    return out_resolved
+
+
+def sign_and_verify_aab(
+    unsigned_aab: Path,
+    output_dir: Path,
+    signing_config: SigningConfig | None = None,
+    jarsigner_path: Path | None = None,
+    allow_production_signing: bool = False,
+    overwrite: bool = False,
+) -> SigningResult:
+    """Copy unsigned AAB or sign and verify it with jarsigner."""
+    unsigned_resolved = unsigned_aab.resolve()
+    validate_aab_file(unsigned_resolved)
+
+    output_dir_resolved = output_dir.resolve()
+    output_dir_resolved.mkdir(parents=True, exist_ok=True)
+
+    clean_stem = unsigned_resolved.stem.removesuffix("-unsigned")
+
+    if signing_config is None or not signing_config.enabled:
+        target_unsigned = output_dir_resolved / f"{clean_stem}-unsigned.aab"
+        if target_unsigned.exists() and not overwrite:
+            raise FileExistsError(
+                f"Target AAB already exists: '{target_unsigned}'. Use overwrite=True to replace."
+            )
+        shutil.copy2(unsigned_resolved, target_unsigned)
+        return SigningResult(
+            success=True,
+            signature_type="unsigned",
+            aligned_apk_path=target_unsigned,
+            final_apk_path=target_unsigned,
+            is_aligned=True,
+            signature_verification=None,
+            keystore_used=None,
+            metadata={"status": "unsigned_aab", "artifact_format": "aab"},
+        )
+
+    if not signing_config.keystore_path:
+        raise SigningCredentialError(
+            "Signing is enabled in configuration, but 'keystore_path' is missing."
+        )
+    if not signing_config.key_alias:
+        raise SigningCredentialError(
+            "Signing is enabled in configuration, but 'key_alias' is missing."
+        )
+    if not signing_config.keystore_password_env:
+        raise SigningCredentialError(
+            "Signing is enabled in configuration, but 'keystore_password_env' is missing."
+        )
+
+    sig_label = "production" if signing_config.is_production else "test"
+    final_signed_aab = output_dir_resolved / f"{clean_stem}-{sig_label}-signed.aab"
+
+    sign_aab(
+        unsigned_aab=unsigned_resolved,
+        output_aab=final_signed_aab,
+        keystore_path=signing_config.keystore_path,
+        key_alias=signing_config.key_alias,
+        keystore_password_env=signing_config.keystore_password_env,
+        key_password_env=signing_config.key_password_env,
+        jarsigner_path=jarsigner_path,
+        is_production=signing_config.is_production,
+        allow_production_signing=allow_production_signing,
+        overwrite=overwrite,
+    )
+
+    aab_ver = verify_aab_signature(final_signed_aab, jarsigner_path=jarsigner_path)
+    if not aab_ver.is_valid:
+        raise ApkSignatureVerificationError(
+            f"AAB signature verification failed on '{final_signed_aab.name}': "
+            f"{'; '.join(aab_ver.errors)}"
+        )
+
+    signature_type: SignatureType = (
+        "production_signed" if signing_config.is_production else "test_signed"
+    )
+    return SigningResult(
+        success=True,
+        signature_type=signature_type,
+        aligned_apk_path=final_signed_aab,
+        final_apk_path=final_signed_aab,
+        is_aligned=True,
+        signature_verification=ApkSignatureVerificationResult(
+            is_valid=aab_ver.is_valid,
+            v1_scheme_signed=aab_ver.jar_verified,
+            signer_certificate_dn=aab_ver.signer_certificate_dn,
+            signer_cert_sha256=aab_ver.signer_cert_sha256,
+            errors=aab_ver.errors,
+            raw_output=aab_ver.raw_output,
+        ),
+        keystore_used=signing_config.keystore_path,
+        metadata={
+            "status": signature_type,
+            "artifact_format": "aab",
+            "signing_tool": "jarsigner",
+            "certificate_dn": aab_ver.signer_certificate_dn or "Unknown",
+        },
     )
 
 

@@ -38,7 +38,7 @@ from typing import Any, Literal
 from appshield.config import AppShieldError, RuntimeDefenseConfig
 from appshield.dex import ApkDexSummary
 from appshield.native_discovery import inspect_packaged_native_libraries
-from appshield.signing import SigningError, verify_apk_signature
+from appshield.signing import SigningError, verify_artifact_signature
 
 RUNTIME_MANIFEST_SCHEMA_VERSION = "1.0"
 RUNTIME_MANIFEST_ASSET_PATH = "assets/appshield_runtime_manifest.json"
@@ -950,13 +950,23 @@ def verify_runtime_defense_artifact(
     if not auth_ok:
         failures.append(auth_err or "Runtime manifest authentication failed.")
 
-    # Verify manifest asset inside APK if present
+    # Verify manifest asset inside APK/AAB if present
     with zipfile.ZipFile(resolved, "r") as zf:
         apk_names = set(zf.namelist())
-        if RUNTIME_MANIFEST_ASSET_PATH in apk_names:
-            asset_raw = zf.read(RUNTIME_MANIFEST_ASSET_PATH).decode(
-                "utf-8", errors="replace"
+        rtd_asset_entry = (
+            RUNTIME_MANIFEST_ASSET_PATH
+            if RUNTIME_MANIFEST_ASSET_PATH in apk_names
+            else next(
+                (
+                    n
+                    for n in sorted(apk_names)
+                    if n.endswith(f"/{RUNTIME_MANIFEST_ASSET_PATH}")
+                ),
+                None,
             )
+        )
+        if rtd_asset_entry is not None:
+            asset_raw = zf.read(rtd_asset_entry).decode("utf-8", errors="replace")
             _, asset_auth, asset_err = verify_authenticated_runtime_manifest(
                 asset_raw, hmac_key=hmac_key
             )
@@ -965,8 +975,17 @@ def verify_runtime_defense_artifact(
                     asset_err
                     or "Packaged APK runtime manifest failed HMAC verification."
                 )
-        if runtime_config.auto_init_provider and "AndroidManifest.xml" in apk_names:
-            am_bytes = zf.read("AndroidManifest.xml")
+        manifest_entry = (
+            "AndroidManifest.xml"
+            if "AndroidManifest.xml" in apk_names
+            else (
+                "base/manifest/AndroidManifest.xml"
+                if "base/manifest/AndroidManifest.xml" in apk_names
+                else None
+            )
+        )
+        if runtime_config.auto_init_provider and manifest_entry is not None:
+            am_bytes = zf.read(manifest_entry)
             if (
                 b"AppShieldRuntimeInitProvider" not in am_bytes
                 and "AppShieldRuntimeInitProvider".encode("utf-16le") not in am_bytes
@@ -1018,7 +1037,7 @@ def verify_runtime_defense_artifact(
     # Verify signing cert matches manifest pin
     if manifest.signing_cert_sha256 is not None:
         try:
-            sig = verify_apk_signature(resolved)
+            sig = verify_artifact_signature(resolved)
             if (
                 not sig.is_valid
                 or sig.signer_cert_sha256 != manifest.signing_cert_sha256

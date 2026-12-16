@@ -35,8 +35,12 @@ PORTABLE_EVIDENCE_SCHEMA_VERSION = "1.0"
 _ALLOWED_EVIDENCE_KEYS: frozenset[str] = frozenset(
     {
         "schema_version",
+        "artifact_kind",
         "apk_filename",
         "apk_sha256",
+        "apks_sha256",
+        "generated_apk_hashes",
+        "module_results",
         "build_id",
         "is_real_build",
         "expected_fixture_classes",
@@ -83,8 +87,12 @@ def build_portable_evidence_bundle(
     runtime_defense_manifest_authenticated: bool = False,
     licensing_enabled: bool = False,
     expected_package_name: str | None = None,
+    artifact_kind: str = "apk",
+    apks_sha256: str | None = None,
+    generated_apk_hashes: dict[str, str] | None = None,
+    module_results: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a redaction-safe, APK-bound portable verification evidence dictionary."""
+    """Build a redaction-safe, artifact-bound portable verification evidence dictionary."""
     target_hashes = sorted(
         {
             hashlib.sha256(encode_mutf8(lit)).hexdigest().lower()
@@ -92,8 +100,9 @@ def build_portable_evidence_bundle(
             if lit
         }
     )
-    return {
+    bundle: dict[str, Any] = {
         "schema_version": PORTABLE_EVIDENCE_SCHEMA_VERSION,
+        "artifact_kind": artifact_kind,
         "apk_filename": apk_path.name,
         "apk_sha256": compute_file_sha256(apk_path),
         "build_id": build_id,
@@ -117,6 +126,13 @@ def build_portable_evidence_bundle(
             "expected_package_name": expected_package_name,
         },
     }
+    if apks_sha256 is not None:
+        bundle["apks_sha256"] = apks_sha256
+    if generated_apk_hashes is not None:
+        bundle["generated_apk_hashes"] = dict(generated_apk_hashes)
+    if module_results is not None:
+        bundle["module_results"] = dict(module_results)
+    return bundle
 
 
 def export_portable_evidence_bundle(

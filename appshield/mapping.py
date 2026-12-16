@@ -12,12 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # Regular expressions for R8 / ProGuard mapping grammar
-CLASS_LINE_REGEX = re.compile(r"^([a-zA-Z0-9_$.]+)\s*->\s*([a-zA-Z0-9_$.]+):$")
+CLASS_LINE_REGEX = re.compile(r"^([a-zA-Z0-9_$.-]+)\s*->\s*([a-zA-Z0-9_$.-]+):$")
 METHOD_LINE_REGEX = re.compile(
-    r"^\s+(?:(\d+):(\d+):)?([a-zA-Z0-9_$.\[\]]+)\s+([a-zA-Z0-9_$<>]+)\(([^)]*)\)\s*->\s*([a-zA-Z0-9_$<>]+)$"
+    r"^\s+(?:(\d+):(\d+):)?([a-zA-Z0-9_$.\[\]-]+)\s+([a-zA-Z0-9_$<>-]+)\(([^)]*)\)\s*->\s*([a-zA-Z0-9_$<>-]+)$"
 )
 FIELD_LINE_REGEX = re.compile(
-    r"^\s+([a-zA-Z0-9_$.\[\]]+)\s+([a-zA-Z0-9_$]+)\s*->\s*([a-zA-Z0-9_$]+)$"
+    r"^\s+([a-zA-Z0-9_$.\[\]-]+)\s+([a-zA-Z0-9_$-]+)\s*->\s*([a-zA-Z0-9_$-]+)$"
 )
 COMMENT_META_REGEX = re.compile(r"^#\s*([a-zA-Z0-9_-]+)\s*:\s*(.+)$")
 

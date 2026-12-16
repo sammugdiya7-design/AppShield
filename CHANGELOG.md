@@ -2,6 +2,34 @@
 
 All notable changes to AppShield are documented in this file.
 
+## [0.2.0] — Android App Bundle (AAB) & Compatibility Expansion (v0.2.0-dev)
+
+> **Status**: Development candidate on `v0.2.0-dev` (unreleased).
+
+### Added
+- **System I (Android App Bundle `.aab` Support)**:
+  - Added `appshield/artifacts.py` (`detect_artifact_kind`, `describe_artifact`) distinguishing `apk`, `aab`, `apks`, and `split_apk`.
+  - Added `appshield/aab.py` (`inspect_aab`, `inspect_aab_dex`, `inspect_aab_dex_raw_strings`, `inspect_aab_dex_vault_evidence`) for pure-Python inspection of `BundleConfig.pb`, multi-module `*/dex/classes*.dex`, `*/lib/<abi>/*.so`, and assets.
+  - Added `android.artifact_format: apk|aab` and `android.signing.play_app_signing_cert_sha256` to `appshield/config.py`, plus `--format {apk,aab}` on `appshield protect`.
+  - Added `locate_build_aab`, `validate_aab_file` (`appshield/gradle.py`), `find_jarsigner`, `sign_aab`, `verify_aab_signature`, `sign_and_verify_aab` (`appshield/signing.py`), and `CHK-AAB-01` (`appshield/verify.py`).
+  - Updated `appshield/dex.py`, `appshield/native_discovery.py`, `appshield/asset_vault.py`, and `appshield/evidence_bundle.py` to support `.aab` archives (`<module>/dex/`, `<module>/lib/`, `<module>/assets/`, `BUNDLE-METADATA/` filtering).
+- **System J (`bundletool` Integration)**:
+  - Added `appshield/bundletool.py` (`BUNDLETOOL_PINNED_VERSION = "1.17.2"`) for `bundletool` discovery, `validate`, `build-apks` (`universal`, `default`, `device_spec`), `get-device-spec`, and `install-apks`, with offline missing-tool diagnostics in `appshield doctor` and `--bundletool <PATH>` on `appshield protect`.
+- **System K & L (Modern Toolchain & Framework Assessment)**:
+  - Updated `appshield/doctor.py` to accept Android SDK Platform 34+ (`android-34`, `android-36`, `android-36.1`) and Build-Tools 34.0.0+ (`34.0.0`, `36.0.0`).
+  - Verified local Flutter `3.44.6` / Dart `3.12.2` and Node.js `v24.13.0` availability for Android wrapper compatibility assessment.
+
+### Verified in v0.2.0-dev
+- **Live `bundletool 1.17.2` validation**: Acquired official `bundletool-all-1.17.2.jar`, verified `bundletool validate` (`exit_code=0`), universal `.apks` generation + `appshield verify universal.apk` (`rc=0`), `Pixel_7` (`sdkVersion: 37`) `get-device-spec`, device-targeted split `.apks` (`splits/base-master.apk`, `splits/base-x86_64.apk`), `bundletool install-apks`, cold launch (`Status: ok`, `pid=2926`), and AAB + APKS hash binding in `.evidence.json`.
+- **Modern Android toolchain & runtime**: Validated `AGP 8.7.3` + `Gradle 8.9` + `Kotlin 2.0.21` + `compileSdk 36` + `OpenJDK 17` + System B String Vault across offline APK (`assembleRelease`), offline AAB (`bundleRelease`), `bundletool` split APK installation, and `Pixel_7` runtime execution (`VaultTokenLen=32`).
+- **Combined Systems A–E AAB**: Validated combined String Vault, Asset Vault (`openAsset`), C3/C4/C6 native+JNI+integrity, System D `AppShieldRuntimeDefense`, and System E ECDSA licensing in a single `bundleRelease` AAB (`270,445 bytes`), `bundletool` split APKs, and `Pixel_7` runtime execution (`DEVELOPMENT_VALID`, `RTD_REPORT` `VERIFIED`, `NATIVE_JNI_OK:49`).
+- **Project & framework compatibility**: Verified `:app` + `:corelib` library module, `proRelease` product-flavor AAB, dynamic-feature `:feature_pay` AAB (R8), and Jetpack Compose (`2.0.21` plugin + `material3`) AAB (`1,603,625 bytes`, `97.9%` R8 renaming, `CHK-VLT-01` `PASS` after fixing hyphenated Compose class/method/field names in `appshield/mapping.py`).
+- **AAB verification fixes**: Added `verify_artifact_signature` (`signing.py`) with `keytool -printcert -jarfile` SHA-256 extraction and `<module>/assets/` lookup in `runtime_defense.py`, `licensing.py`, and `native_integrity.py`.
+- **Framework assessment**: Assessed Flutter `3.44.6` / Dart `3.12.2` Android wrapper layout (`includeBuild`, AGP `9.0.1`, Kotlin `2.3.20`, `gradle-9.1.0-all.zip`, Dart AOT `libapp.so` outside R8/Vault scope) and verified React Native CLI is not installed.
+
+### Known Limitations (v0.2.0-dev)
+- Physical ARM64 hardware runtime, 16 KB `ps16k` runtime, live Play Integrity, hosted backend, FR-022 numeric/TEE scope, FR-030 (iOS), and FR-031 (Windows) remain deferred.
+
 ## [0.1.0] — Release Candidate (Controlled Release Readiness)
 
 > **Status**: Unreleased / Controlled Release Candidate (`READY WITH DOCUMENTED LIMITATIONS`).

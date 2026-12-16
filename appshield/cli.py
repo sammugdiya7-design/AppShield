@@ -137,6 +137,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="FR-021 protection profile overriding baseline settings (standard|enhanced|maximum).",
     )
+    protect_parser.add_argument(
+        "--format",
+        dest="artifact_format",
+        choices=["apk", "aab"],
+        default=None,
+        help="Target Android release artifact format ('apk' or 'aab').",
+    )
+    protect_parser.add_argument(
+        "--bundletool",
+        type=Path,
+        default=None,
+        help="Optional path to standalone bundletool-all-<ver>.jar for AAB validation/APKS generation.",
+    )
 
     # 4. verify
     verify_parser = subparsers.add_parser(
@@ -323,6 +336,30 @@ def cmd_doctor(project_dir: Path | None = None) -> int:
             print(f"            Version/Path: {n_item.version or n_item.path}")
         elif n_item.remediation_hint:
             print(f"            Detail: {n_item.remediation_hint}")
+
+    from appshield.bundletool import (
+        BUNDLETOOL_PINNED_VERSION,
+        bundletool_missing_remediation,
+        find_bundletool,
+    )
+    from appshield.signing import find_jarsigner
+
+    jarsigner_path = find_jarsigner()
+    bt_info = find_bundletool()
+    print("-----------------------------------------------------------------")
+    print("App Bundle (AAB) Toolchain Status (Systems I & J - Optional):")
+    js_tag = "[FOUND]" if jarsigner_path else "[OPTIONAL]"
+    print(f"{js_tag:<11} jarsigner (AAB signing)")
+    if jarsigner_path:
+        print(f"            Path: {jarsigner_path}")
+    bt_tag = "[FOUND]" if bt_info else "[OPTIONAL]"
+    print(f"{bt_tag:<11} bundletool (target {BUNDLETOOL_PINNED_VERSION})")
+    if bt_info:
+        print(
+            f"            Version/Path: {bt_info.version or BUNDLETOOL_PINNED_VERSION} ({bt_info.path})"
+        )
+    else:
+        print(f"            Detail: {bundletool_missing_remediation()}")
     print("-----------------------------------------------------------------")
     if all_required_ok:
         print("Status: All required prerequisites are met.")
@@ -345,6 +382,8 @@ def cmd_protect(
     mapping_out: Path | None = None,
     native_symbols_out: Path | None = None,
     profile: str | None = None,
+    artifact_format: str | None = None,
+    bundletool_path: Path | None = None,
 ) -> int:
     """Handle `appshield protect` command."""
     print("AppShield Protect: Validating configuration and prerequisites...")
@@ -387,6 +426,14 @@ def cmd_protect(
             "  [NOTICE] Network dependency access explicitly authorized by developer (--allow-network-dependencies).\n"
             "           Gradle will resolve dependencies during this full protection build in the staging sandbox."
         )
+    if artifact_format:
+        config.android.artifact_format = artifact_format
+        if artifact_format == "aab" and config.android.gradle_task == "assembleRelease":
+            config.android.gradle_task = "bundleRelease"
+        elif artifact_format == "apk" and config.android.gradle_task == "bundleRelease":
+            config.android.gradle_task = "assembleRelease"
+    if bundletool_path is not None:
+        config.android.bundletool_path = bundletool_path.resolve()
 
     print(f"  - Project Name : {config.project_name}")
     print(f"  - Platform     : {config.platform}")
@@ -418,8 +465,9 @@ def cmd_protect(
         return 1
 
     # Validate output destination and check overwrite guard
+    artifact_ext = "aab" if config.android.artifact_format == "aab" else "apk"
     expected_artifact_name = (
-        f"{config.project_name}-{config.android.build_variant}-protected.apk"
+        f"{config.project_name}-{config.android.build_variant}-protected.{artifact_ext}"
     )
     try:
         target_output = validate_output_destination(
@@ -933,6 +981,8 @@ def main(args: list[str] | None = None) -> int:
             mapping_out=parsed_args.mapping_out,
             native_symbols_out=parsed_args.native_symbols_out,
             profile=parsed_args.profile,
+            artifact_format=parsed_args.artifact_format,
+            bundletool_path=parsed_args.bundletool,
         )
     elif parsed_args.command == "verify":
         return cmd_verify(

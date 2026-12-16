@@ -191,6 +191,7 @@ class SigningConfig:
     key_alias: str | None = None
     keystore_password_env: str | None = None
     key_password_env: str | None = None
+    play_app_signing_cert_sha256: str | None = None
 
 
 @dataclass
@@ -198,6 +199,8 @@ class AndroidConfig:
     project_type: str = "gradle"
     build_variant: str = "release"
     gradle_task: str = "assembleRelease"
+    artifact_format: str = "apk"
+    bundletool_path: Path | None = None
     r8_rules_file: Path | None = None
     offline: bool = True
     signing: SigningConfig = field(default_factory=SigningConfig)
@@ -1166,12 +1169,19 @@ def validate_verification_checks(raw_checks: Any) -> list[str]:
 
 
 def validate_android_release_task(
-    gradle_task: str, build_variant: str = "release"
+    gradle_task: str,
+    build_variant: str = "release",
+    artifact_format: str = "apk",
 ) -> None:
     """
     Validate that the configured Android Gradle task and build variant represent
-    a supported release APK build (rejecting invalid tasks, debug builds, and AAB bundles).
+    a supported release APK or AAB build (rejecting invalid tasks and debug builds).
     """
+    if artifact_format not in ("apk", "aab"):
+        raise ConfigValidationError(
+            f"Unsupported 'android.artifact_format' '{artifact_format}'. "
+            "Supported values are 'apk' and 'aab'."
+        )
     if not isinstance(build_variant, str) or not build_variant.strip():
         raise ConfigValidationError(
             "Invalid 'android.build_variant': must be a non-empty string (e.g., 'release')."
@@ -1186,12 +1196,15 @@ def validate_android_release_task(
     ):
         raise ConfigValidationError(
             f"Unsupported Android build_variant '{build_variant}': AppShield only protects "
-            "release APK builds with R8 minification enabled, not debug or test variants."
+            "release builds with R8 minification enabled, not debug or test variants."
         )
 
     if not isinstance(gradle_task, str) or not gradle_task.strip():
+        example_task = (
+            "bundleRelease" if artifact_format == "aab" else "assembleRelease"
+        )
         raise ConfigValidationError(
-            "Invalid 'android.gradle_task': must be a non-empty Gradle task name (e.g., 'assembleRelease')."
+            f"Invalid 'android.gradle_task': must be a non-empty Gradle task name (e.g., '{example_task}')."
         )
 
     task_trimmed = gradle_task.strip()
@@ -1210,11 +1223,6 @@ def validate_android_release_task(
         raise ConfigValidationError(
             f"Invalid 'android.gradle_task' '{gradle_task}': missing Gradle task name after ':'."
         )
-    if "bundle" in leaf_lower or ".aab" in task_trimmed.lower() or "aab" == leaf_lower:
-        raise ConfigValidationError(
-            f"Unsupported Android Gradle task '{gradle_task}': Android App Bundles (.aab / 'bundle*' tasks) "
-            "are not supported yet. Configure an APK assembly task such as 'assembleRelease'."
-        )
     if (
         "androidtest" in leaf_lower
         or "unittest" in leaf_lower
@@ -1222,18 +1230,45 @@ def validate_android_release_task(
     ):
         raise ConfigValidationError(
             f"Unsupported Android Gradle task '{gradle_task}': Android instrumentation/unit test tasks "
-            "are not release APK protection builds. Configure a release APK task such as 'assembleRelease'."
+            "are not release protection builds. Configure a release task such as 'assembleRelease' or 'bundleRelease'."
         )
-    if leaf_lower.endswith("debug") or "assembledebug" in leaf_lower:
+    if (
+        leaf_lower.endswith("debug")
+        or "assembledebug" in leaf_lower
+        or "bundledebug" in leaf_lower
+    ):
         raise ConfigValidationError(
             f"Unsupported Android Gradle task '{gradle_task}': debug builds are not supported for release "
-            "protection. Configure a release APK task such as 'assembleRelease'."
+            "protection. Configure a release task such as 'assembleRelease' or 'bundleRelease'."
         )
-    if not leaf_lower.startswith("assemble") or leaf_lower == "assemble":
-        raise ConfigValidationError(
-            f"Unsupported Android Gradle task '{gradle_task}': AppShield requires a release APK assembly task "
-            "(for example, 'assembleRelease' or ':app:assembleRelease')."
-        )
+
+    if artifact_format == "apk":
+        if (
+            "bundle" in leaf_lower
+            or ".aab" in task_trimmed.lower()
+            or "aab" == leaf_lower
+        ):
+            raise ConfigValidationError(
+                f"Unsupported Android Gradle task '{gradle_task}' for artifact_format='apk': "
+                "Android App Bundles (.aab / 'bundle*' tasks) require 'android.artifact_format: aab' "
+                "(or '--format aab')."
+            )
+        if not leaf_lower.startswith("assemble") or leaf_lower == "assemble":
+            raise ConfigValidationError(
+                f"Unsupported Android Gradle task '{gradle_task}': AppShield requires a release APK assembly task "
+                "(for example, 'assembleRelease' or ':app:assembleRelease')."
+            )
+    else:
+        if leaf_lower.startswith("assemble") or ".apk" in task_trimmed.lower():
+            raise ConfigValidationError(
+                f"Unsupported Android Gradle task '{gradle_task}' for artifact_format='aab': "
+                "use a release bundle task such as 'bundleRelease' or ':app:bundleRelease'."
+            )
+        if not leaf_lower.startswith("bundle") or leaf_lower == "bundle":
+            raise ConfigValidationError(
+                f"Unsupported Android Gradle task '{gradle_task}': AppShield requires a release App Bundle task "
+                "(for example, 'bundleRelease' or ':app:bundleRelease')."
+            )
 
 
 @dataclass
@@ -1274,6 +1309,10 @@ class AppShieldConfig:
                 "project_type": self.android.project_type,
                 "build_variant": self.android.build_variant,
                 "gradle_task": self.android.gradle_task,
+                "artifact_format": self.android.artifact_format,
+                "bundletool_path": str(self.android.bundletool_path)
+                if self.android.bundletool_path
+                else None,
                 "r8_rules_file": str(self.android.r8_rules_file)
                 if self.android.r8_rules_file
                 else None,
@@ -1287,6 +1326,7 @@ class AppShieldConfig:
                     "key_alias": self.android.signing.key_alias,
                     "keystore_password_env": self.android.signing.keystore_password_env,
                     "key_password_env": self.android.signing.key_password_env,
+                    "play_app_signing_cert_sha256": self.android.signing.play_app_signing_cert_sha256,
                 },
             },
             "verification": {
@@ -1562,9 +1602,39 @@ def validate_and_parse_config(
                 "Arbitrary precompiled APK-only input is unsupported."
             )
 
+        artifact_format_raw = raw_android.get("artifact_format", "apk")
+        if not isinstance(artifact_format_raw, str):
+            raise ConfigValidationError(
+                "'android.artifact_format' must be 'apk' or 'aab'."
+            )
+        artifact_format = artifact_format_raw.strip().lower()
+        if artifact_format not in ("apk", "aab"):
+            raise ConfigValidationError(
+                f"Unsupported 'android.artifact_format': '{artifact_format_raw}'. "
+                "Supported values are 'apk' and 'aab'."
+            )
+
         build_variant = raw_android.get("build_variant", "release")
-        gradle_task = raw_android.get("gradle_task", "assembleRelease")
-        validate_android_release_task(gradle_task, build_variant)
+        default_task = (
+            "bundleRelease" if artifact_format == "aab" else "assembleRelease"
+        )
+        gradle_task = raw_android.get("gradle_task", default_task)
+        validate_android_release_task(
+            gradle_task, build_variant, artifact_format=artifact_format
+        )
+
+        raw_bundletool = raw_android.get("bundletool_path")
+        bundletool_path = None
+        if raw_bundletool:
+            if not isinstance(raw_bundletool, str):
+                raise ConfigValidationError(
+                    "'android.bundletool_path' must be a string path."
+                )
+            bundletool_path = (
+                (base_dir / raw_bundletool).resolve()
+                if not Path(raw_bundletool).is_absolute()
+                else Path(raw_bundletool).resolve()
+            )
 
         raw_r8_rules = raw_android.get("r8_rules_file")
         r8_rules_path = None
@@ -1612,6 +1682,22 @@ def validate_and_parse_config(
                     f"(e.g., 'APPSHIELD_KEY_PASS'), not a plaintext password. Provided: '{env_val}'"
                 )
 
+        play_cert_raw = raw_signing.get("play_app_signing_cert_sha256")
+        play_cert_sha256: str | None = None
+        if play_cert_raw is not None:
+            if not isinstance(play_cert_raw, str):
+                raise ConfigValidationError(
+                    "'android.signing.play_app_signing_cert_sha256' must be a hex SHA-256 string."
+                )
+            normalized_sha = play_cert_raw.strip().replace(":", "").lower()
+            if len(normalized_sha) != 64 or not all(
+                c in "0123456789abcdef" for c in normalized_sha
+            ):
+                raise ConfigValidationError(
+                    "'android.signing.play_app_signing_cert_sha256' must be a valid 64-character hex SHA-256 fingerprint."
+                )
+            play_cert_sha256 = normalized_sha
+
         signing_config = SigningConfig(
             enabled=signing_enabled,
             is_production=is_production,
@@ -1619,6 +1705,7 @@ def validate_and_parse_config(
             key_alias=key_alias,
             keystore_password_env=ks_pass_env,
             key_password_env=key_pass_env,
+            play_app_signing_cert_sha256=play_cert_sha256,
         )
 
         android_offline = bool(raw_android.get("offline", True))
@@ -1627,6 +1714,8 @@ def validate_and_parse_config(
             project_type=project_type,
             build_variant=build_variant,
             gradle_task=gradle_task,
+            artifact_format=artifact_format,
+            bundletool_path=bundletool_path,
             r8_rules_file=r8_rules_path,
             offline=android_offline,
             signing=signing_config,

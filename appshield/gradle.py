@@ -135,6 +135,7 @@ class GradleBuildResult:
     duration_seconds: float
     command: list[str]
     apk_path: Path | None = None
+    aab_path: Path | None = None
     mapping_file: Path | None = None
     is_simulated: bool = False
     metadata: dict[str, str] = field(default_factory=dict)
@@ -545,6 +546,103 @@ def locate_build_apk(
 
     validate_apk_file(chosen_apk)
     return chosen_apk
+
+
+def validate_aab_file(aab_path: Path) -> None:
+    """
+    Validate that an AAB file exists, is non-empty, and has valid App Bundle structure.
+    Raises ArtifactExtractionError if the file is invalid.
+    """
+    resolved = aab_path.resolve()
+    if not resolved.exists():
+        raise ArtifactExtractionError(f"AAB file does not exist: '{resolved}'")
+    if not resolved.is_file():
+        raise ArtifactExtractionError(f"AAB path is not a regular file: '{resolved}'")
+    if resolved.stat().st_size == 0:
+        raise ArtifactExtractionError(f"AAB file is empty (0 bytes): '{resolved}'")
+
+    if not zipfile.is_zipfile(resolved):
+        raise ArtifactExtractionError(
+            f"AAB file '{resolved.name}' is not a valid ZIP/AAB archive."
+        )
+
+    try:
+        with zipfile.ZipFile(resolved, "r") as zf:
+            namelist = zf.namelist()
+            has_bundle_config = "BundleConfig.pb" in namelist
+            has_base_manifest = any(
+                n.endswith("/manifest/AndroidManifest.xml") for n in namelist
+            )
+            has_dex = any(n.endswith(".dex") for n in namelist)
+            if not has_bundle_config and not has_base_manifest and not has_dex:
+                raise ArtifactExtractionError(
+                    f"AAB archive '{resolved.name}' does not contain expected App Bundle markers "
+                    f"('BundleConfig.pb', module manifest, or '.dex'). Contents: {namelist[:5]}"
+                )
+    except zipfile.BadZipFile as e:
+        raise ArtifactExtractionError(
+            f"Corrupted AAB archive '{resolved.name}': {e}"
+        ) from e
+
+
+def locate_build_aab(
+    staging_dir: Path,
+    module_name: str = "app",
+    build_variant: str = "release",
+) -> Path:
+    """
+    Discover and validate the release AAB produced by Gradle in the staging directory.
+    Searches standard AGP output paths:
+      - `<staging_dir>/<module_name>/build/outputs/bundle/<build_variant>/`
+      - `<staging_dir>/build/outputs/bundle/<build_variant>/`
+    """
+    resolved_dir = staging_dir.resolve()
+    candidate_dirs = [
+        resolved_dir / module_name / "build" / "outputs" / "bundle" / build_variant,
+        resolved_dir / "build" / "outputs" / "bundle" / build_variant,
+    ]
+
+    target_dir: Path | None = None
+    for c in candidate_dirs:
+        if c.is_dir():
+            target_dir = c
+            break
+
+    if target_dir is None:
+        raise ArtifactExtractionError(
+            f"Bundle output directory for variant '{build_variant}' does not exist. "
+            f"Searched: {[str(c.relative_to(resolved_dir) if c.is_relative_to(resolved_dir) else c) for c in candidate_dirs]}"
+        )
+
+    aab_files = [
+        f for f in target_dir.iterdir() if f.is_file() and f.suffix.lower() == ".aab"
+    ]
+
+    if not aab_files:
+        raise ArtifactExtractionError(
+            f"No AAB artifacts found in bundle output directory '{target_dir}'."
+        )
+
+    if len(aab_files) == 1:
+        chosen_aab = aab_files[0]
+    else:
+        variant_lower = build_variant.lower()
+        module_lower = module_name.lower()
+        matching = [
+            f
+            for f in aab_files
+            if module_lower in f.name.lower() and variant_lower in f.name.lower()
+        ]
+        if len(matching) == 1:
+            chosen_aab = matching[0]
+        else:
+            names = [f.name for f in aab_files]
+            raise ArtifactExtractionError(
+                f"Ambiguous AAB output in '{target_dir}': multiple candidate AABs found ({names})."
+            )
+
+    validate_aab_file(chosen_aab)
+    return chosen_aab
 
 
 def locate_r8_mapping(

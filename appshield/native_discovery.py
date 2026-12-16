@@ -693,6 +693,10 @@ def inspect_packaged_native_libraries(
             if len(parts) == 3 and parts[0] in ("lib", "jni"):
                 abi = parts[1]
                 lib_name = parts[2]
+            elif len(parts) == 4 and parts[1] == "lib":
+                # Android App Bundle (.aab): <module>/lib/<abi>/<lib>.so
+                abi = parts[2]
+                lib_name = parts[3]
             else:
                 continue
             if abi_allowlist and abi not in abi_allowlist:

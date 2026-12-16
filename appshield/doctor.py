@@ -235,48 +235,76 @@ def run_doctor_checks(project_dir: Path | None = None) -> list[ToolReport]:
             )
         )
 
-    # 5. Android SDK Platform 34
-    platform_34_installed = False
-    platform_34_path: Path | None = None
-    if android_sdk_dir is not None:
-        p34 = android_sdk_dir / "platforms" / "android-34"
-        if p34.is_dir():
-            platform_34_installed = True
-            platform_34_path = p34
+    # 5. Android SDK Platform (34+)
+    platform_installed = False
+    platform_version_label: str | None = None
+    platform_path: Path | None = None
+    if android_sdk_dir is not None and (android_sdk_dir / "platforms").is_dir():
+        plat_dirs = sorted(
+            [
+                d
+                for d in (android_sdk_dir / "platforms").iterdir()
+                if d.is_dir() and d.name.startswith("android-")
+            ],
+            key=lambda d: d.name,
+            reverse=True,
+        )
+        supported_plats: list[Path] = []
+        for pd in plat_dirs:
+            raw_api = pd.name.removeprefix("android-").split(".")[0]
+            if raw_api.isdigit() and int(raw_api) >= 34:
+                supported_plats.append(pd)
+        if supported_plats:
+            platform_installed = True
+            platform_path = supported_plats[0]
+            platform_version_label = (
+                f"Installed ({', '.join(p.name for p in supported_plats)})"
+            )
 
     reports.append(
         ToolReport(
             name="Android SDK Platform 34",
-            is_available=platform_34_installed,
-            version="Installed (android-34)" if platform_34_installed else None,
-            target_version="platforms;android-34 (API Level 34)",
+            is_available=platform_installed,
+            version=platform_version_label,
+            target_version="platforms;android-34+ (API Level 34+)",
             required=True,
-            remediation_hint="Install Android SDK Platform 34 via SDK Manager: sdkmanager 'platforms;android-34'"
-            if not platform_34_installed
+            remediation_hint="Install Android SDK Platform 34+ via SDK Manager: sdkmanager 'platforms;android-34'"
+            if not platform_installed
             else "",
-            path=str(platform_34_path) if platform_34_path else None,
+            path=str(platform_path) if platform_path else None,
             validated_live=False,
         )
     )
 
-    # 6. Android SDK Build-Tools 34.0.0
-    bt_34_installed = False
+    # 6. Android SDK Build-Tools (34.0.0+)
+    bt_installed = False
+    bt_version_label: str | None = None
     bt_34_path: Path | None = None
-    if android_sdk_dir is not None:
-        bt = android_sdk_dir / "build-tools" / "34.0.0"
-        if bt.is_dir():
-            bt_34_installed = True
-            bt_34_path = bt
+    if android_sdk_dir is not None and (android_sdk_dir / "build-tools").is_dir():
+        bt_dirs = sorted(
+            [d for d in (android_sdk_dir / "build-tools").iterdir() if d.is_dir()],
+            key=lambda d: d.name,
+            reverse=True,
+        )
+        supported_bts: list[Path] = []
+        for btd in bt_dirs:
+            parts = [int(x) for x in btd.name.split(".") if x.isdigit()]
+            if parts and parts[0] >= 34:
+                supported_bts.append(btd)
+        if supported_bts:
+            bt_installed = True
+            bt_34_path = supported_bts[0]
+            bt_version_label = f"Installed ({', '.join(p.name for p in supported_bts)})"
 
     reports.append(
         ToolReport(
             name="Android SDK Build-Tools 34.0.0",
-            is_available=bt_34_installed,
-            version="Installed (34.0.0)" if bt_34_installed else None,
-            target_version="build-tools;34.0.0",
+            is_available=bt_installed,
+            version=bt_version_label,
+            target_version="build-tools;34.0.0+",
             required=True,
-            remediation_hint="Install Android SDK Build-Tools 34.0.0 via SDK Manager: sdkmanager 'build-tools;34.0.0'"
-            if not bt_34_installed
+            remediation_hint="Install Android SDK Build-Tools 34.0.0+ via SDK Manager: sdkmanager 'build-tools;34.0.0'"
+            if not bt_installed
             else "",
             path=str(bt_34_path) if bt_34_path else None,
             validated_live=False,

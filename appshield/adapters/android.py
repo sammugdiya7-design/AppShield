@@ -44,9 +44,11 @@ from appshield.gradle import (
     GradleExecutionError,
     GradleRunner,
     GradleTimeoutError,
+    locate_build_aab,
     locate_build_apk,
     locate_r8_mapping,
     redact_secrets,
+    validate_aab_file,
     validate_apk_file,
 )
 from appshield.mapping import MappingParseError
@@ -60,6 +62,7 @@ from appshield.signing import (
     SigningError,
     align_and_sign_apk,
     extract_keystore_cert_sha256,
+    sign_and_verify_aab,
 )
 from appshield.vault_engine import (
     VaultTransformLedger,
@@ -837,7 +840,9 @@ class AndroidPipelineAdapter(PlatformAdapter):
         # 1b. Pre-build safety validation (task, variant, custom rules, signing config)
         try:
             validate_android_release_task(
-                config.android.gradle_task, config.android.build_variant
+                config.android.gradle_task,
+                config.android.build_variant,
+                artifact_format=config.android.artifact_format,
             )
         except ConfigValidationError as e:
             return ProtectionResult(
@@ -983,9 +988,8 @@ class AndroidPipelineAdapter(PlatformAdapter):
             or getattr(config.android, "module_name", None)
             or "app"
         )
-        target_filename = (
-            f"{config.project_name}-{config.android.build_variant}-protected.apk"
-        )
+        artifact_ext = "aab" if config.android.artifact_format == "aab" else "apk"
+        target_filename = f"{config.project_name}-{config.android.build_variant}-protected.{artifact_ext}"
         validate_output_destination(
             output_dir=config.output.dir,
             artifact_name=target_filename,
@@ -1166,6 +1170,11 @@ class AndroidPipelineAdapter(PlatformAdapter):
 
                         rtd_cert_sha256 = (
                             config.runtime_defense.expected_signing_cert_sha256
+                            or (
+                                config.android.signing.play_app_signing_cert_sha256
+                                if config.android.artifact_format == "aab"
+                                else None
+                            )
                             or extract_keystore_cert_sha256(config.android.signing)
                         )
                         rtd_hmac_key, rtd_share_a, rtd_share_b = (
@@ -1258,6 +1267,11 @@ class AndroidPipelineAdapter(PlatformAdapter):
                                         break
                         lic_cert = (
                             config.licensing.expected_signing_cert_sha256
+                            or (
+                                config.android.signing.play_app_signing_cert_sha256
+                                if config.android.artifact_format == "aab"
+                                else None
+                            )
                             or extract_keystore_cert_sha256(config.android.signing)
                         )
                         lic_stage_info = stage_licensing_android(
@@ -1443,14 +1457,27 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     f"Gradle task '{config.android.gradle_task}' succeeded in {build_res.duration_seconds:.2f}s."
                 )
 
-                # 8. Locate built APK artifact and validate
-                raw_apk = locate_build_apk(
-                    staging_dir=staging_dir,
-                    module_name=module_name,
-                    build_variant=config.android.build_variant,
-                )
-                validate_apk_file(raw_apk)
-                logs.append(f"Located and validated release APK: '{raw_apk.name}'")
+                # 8. Locate built APK or AAB artifact and validate
+                if config.android.artifact_format == "aab":
+                    raw_artifact = locate_build_aab(
+                        staging_dir=staging_dir,
+                        module_name=module_name,
+                        build_variant=config.android.build_variant,
+                    )
+                    validate_aab_file(raw_artifact)
+                    logs.append(
+                        f"Located and validated release AAB: '{raw_artifact.name}'"
+                    )
+                else:
+                    raw_artifact = locate_build_apk(
+                        staging_dir=staging_dir,
+                        module_name=module_name,
+                        build_variant=config.android.build_variant,
+                    )
+                    validate_apk_file(raw_artifact)
+                    logs.append(
+                        f"Located and validated release APK: '{raw_artifact.name}'"
+                    )
 
                 # 9. Locate R8 mapping file and verify staging provenance (defer export until verified & immutable)
                 mapping_file = locate_r8_mapping(
@@ -1485,34 +1512,55 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 logs.append(f"Located R8 mapping file: '{mapping_file.name}'")
 
                 # 10. Align and sign within staging sandbox
-                target_page_size_kb = (
-                    16
-                    if (
-                        config.native_protection.enabled
-                        and config.native_protection.enforce_16k_alignment
+                if config.android.artifact_format == "aab":
+                    signing_res = sign_and_verify_aab(
+                        unsigned_aab=raw_artifact,
+                        output_dir=staging_dir / "appshield_signing_temp",
+                        signing_config=config.android.signing,
+                        allow_production_signing=allow_production_signing,
+                        overwrite=True,
                     )
-                    else 4
-                )
-                signing_res = align_and_sign_apk(
-                    unsigned_apk=raw_apk,
-                    output_dir=staging_dir / "appshield_signing_temp",
-                    signing_config=config.android.signing,
-                    allow_production_signing=allow_production_signing,
-                    overwrite=True,
-                    page_size_kb=target_page_size_kb,
-                )
-                logs.append(
-                    f"Alignment and signing completed: signature_type='{signing_res.signature_type}'"
-                )
+                    logs.append(
+                        f"AAB signing completed: signature_type='{signing_res.signature_type}'"
+                    )
+                else:
+                    target_page_size_kb = (
+                        16
+                        if (
+                            config.native_protection.enabled
+                            and config.native_protection.enforce_16k_alignment
+                        )
+                        else 4
+                    )
+                    signing_res = align_and_sign_apk(
+                        unsigned_apk=raw_artifact,
+                        output_dir=staging_dir / "appshield_signing_temp",
+                        signing_config=config.android.signing,
+                        allow_production_signing=allow_production_signing,
+                        overwrite=True,
+                        page_size_kb=target_page_size_kb,
+                    )
+                    logs.append(
+                        f"Alignment and signing completed: signature_type='{signing_res.signature_type}'"
+                    )
 
-                # Bind build provenance to final aligned/signed APK and current build mapping
+                # Bind build provenance to final aligned/signed artifact and current build mapping
                 provenance_meta = dict(build_res.metadata)
                 provenance_meta.setdefault("build_id", sandbox.build_id)
                 provenance_meta["build_started_at"] = str(build_started_at)
                 provenance_meta["mapping_sha256"] = located_mapping_sha256
                 build_res = dataclasses.replace(
                     build_res,
-                    apk_path=signing_res.final_apk_path,
+                    apk_path=(
+                        None
+                        if config.android.artifact_format == "aab"
+                        else signing_res.final_apk_path
+                    ),
+                    aab_path=(
+                        signing_res.final_apk_path
+                        if config.android.artifact_format == "aab"
+                        else None
+                    ),
                     mapping_file=build_res.mapping_file or mapping_file,
                     metadata=provenance_meta,
                 )
@@ -1868,6 +1916,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                             ),
                             licensing_enabled=bool(config.licensing.enabled),
                             expected_package_name=config.licensing.expected_package_name,
+                            artifact_kind=config.android.artifact_format,
                         )
                         ev_dest = (
                             config.output.dir / f"{exported_path.stem}.evidence.json"

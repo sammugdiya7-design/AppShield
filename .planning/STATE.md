@@ -17,14 +17,13 @@ progress:
 See: `MEMORY.md` (root operational memory) and `.planning/PROJECT.md` (updated 2026-10-24)
 
 **Core value:** The developer's original source code and signing credentials remain completely untouched and local, while production application binaries undergo verifiable, reproducible multi-layer code protection with honest, auditable security reporting.  
-**Current focus:** Final Delivery Parts 1–3 Complete Within Offline & Hardware Scope — `0.1.0` Release Candidate (`READY WITH DOCUMENTED OWNER ACTIONS`; Production `v1.0` NOT READY)
+**Current focus:** AppShield `v0.2.0-dev` — Android App Bundle (`.aab`), `bundletool`, and Toolchain Compatibility Expansion  
 
 ## Current Position
 
-Phase: 4 of 7 (Android Systems A–H + Part 1–3 Final Delivery Complete Within Verified Scope; Phases 5–6 iOS/Windows Deferred)  
-Plan: Final Requirement Closure (`475 passed`, `86%` coverage; FR-021, FR-023 live-verified, Kotlin `1.9.22` `.kt` verified offline & live)  
-Status: Systems A–F, FR-021 (`--profile standard|enhanced|maximum`), FR-023 (`vault_assets` AES-256-GCM + live `Pixel_7` `openAsset` decryption & `FileNotFoundException` handling), `ReferenceAuthorizationServer` (`appshield/server_auth.py`), portable `.evidence.json` provenance, and Kotlin `1.9.22` `.kt` protection (cached via `--allow-network-dependencies`, then `--offline` + live `Pixel_7`) verified. Outstanding v1.0 blockers: `FND-SYS-E-01` (`HIGH`) / `FND-SYS-D-01` (`MEDIUM`) require hosted TLS 1.3 backend + live Play Integrity, physical ARM64 runtime, 16 KB `ps16k` runtime, live Frida resistance, FR-022 numeric/TEE scope, FR-030 (iOS), FR-031 (Windows), and `SECURITY.md` owner contact email.  
-Last activity: 2026-12-15 — Completed Final Delivery Parts 1–3 implementation, Android validation, and release artifact preparation.
+Phase: 4 of 7 (Android Systems A–J Complete Within Offline & Hardware Scope; Phases 5–6 iOS/Windows Deferred)  
+Plan: `v0.2.0-dev` branch (`master` preserved at `v0.1.0` `66c15a9`): Systems I–L complete and verified (live `bundletool 1.17.2`, combined Systems A–E AAB + `Pixel_7` runtime, Kotlin `2.0.21` APK & AAB `Pixel_7` runtime, `:corelib`, `proRelease` flavor, `:feature_pay` dynamic-feature AAB, Jetpack Compose `2.0.21` AAB).  
+Last activity: 2026-12-16 — Implemented v0.2.0 Systems I–L on `v0.2.0-dev`.
 
 Progress: [████████░░] 75%
 

@@ -5,13 +5,14 @@
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-AppShield is a local-first, offline-by-default CLI for hardening and verifying Android release APKs. It stages your Gradle project into an isolated temporary directory, leaves the original source tree untouched, applies layered build-time protections, and verifies the compiled binary against objective checks before exporting an artifact.
+AppShield is a local-first, offline-by-default CLI for hardening and verifying Android release APKs and Android App Bundles (`.aab`). It stages your Gradle project into an isolated temporary directory, leaves the original source tree untouched, applies layered build-time protections, and verifies the compiled binary against objective checks before exporting an artifact.
 
 It is built for Android developers and security engineers who want verifiable R8, string, asset, native, and licensing protections without cloud build plugins or automatic telemetry.
 
 ## Features
 
-- **Gradle and R8 orchestration**: Validates release tasks, enforces source-tree SHA-256 immutability, injects R8 rules, aligns with `zipalign`, and signs with `apksigner` using environment-variable passwords (`env:`).
+- **Gradle and R8 orchestration**: Validates release tasks (`assembleRelease`, `bundleRelease`), enforces source-tree SHA-256 immutability, injects R8 rules, aligns/signs APKs with `zipalign`/`apksigner` or signs `.aab` bundles with `jarsigner` using environment-variable passwords (`env:`).
+- **Android App Bundle (`.aab`) and `bundletool` support**: Inspects `BundleConfig.pb`, multi-module DEX, native `.so`, and assets (`CHK-AAB-01`), supports `play_app_signing_cert_sha256`, and integrates with standalone `bundletool-all-1.17.2.jar` (`--bundletool`) for `validate`, `build-apks`, and `install-apks`.
 - **String and asset vaults**: Encrypts targeted strings pre-R8 with OW2 ASM 9.2 (`AES/GCM/NoPadding`) and encrypts selected `assets/` files into `.enc` blobs readable in memory via `AppShieldAssetVault.openAsset`.
 - **Native and JNI hardening**: Discovers CMake and `ndk-build` modules, applies `-fvisibility=hidden`, `--exclude-libs,ALL`, and `--version-script`, retains private unstripped symbols via `--native-symbols-out`, and verifies JNI bindings across R8.
 - **ELF, 16 KB, and integrity checks**: Inspects ELF32/ELF64 headers, `PT_LOAD` and `PT_GNU_RELRO` 16 KB alignment, APK ZIP alignment, and per-ABI native SHA-256 manifests.
@@ -59,10 +60,11 @@ appshield license sign \
   --out appshield_license.json
 ```
 
-Protect a release APK using a config file (and optionally a protection profile):
+Protect a release APK or Android App Bundle (`.aab`) using a config file (and optionally a protection profile):
 
 ```bash
 appshield protect -c appshield.yaml --profile maximum --output-dir dist/protected --mapping-out mapping.txt --native-symbols-out native_symbols
+appshield protect -c appshield.yaml --format aab --output-dir dist/protected --mapping-out mapping.txt --native-symbols-out native_symbols
 ```
 
 First-time builds that need uncached Gradle or Kotlin plugins require explicit `--allow-network-dependencies`; subsequent builds run with Gradle `--offline` by default.
@@ -122,9 +124,16 @@ If `--evidence-public-key` is omitted, AppShield classifies the sidecar as `UNVE
 
 ## Compatibility
 
-- **Supported**: Android Gradle projects (`gradlew` or system `gradle` `8.2+`, AGP `8.2.2`, `minifyEnabled true`, `assemble*Release*` APK tasks) using Java, Kotlin `.kt` (`1.9.22`), Groovy or Kotlin DSL, multi-module layouts, and dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake builds.
+- **Verified Android toolchains**:
+  - `AGP 8.2.2` + `Gradle 8.2` + `Kotlin 1.9.22` + `OpenJDK 17` + `compileSdk 34` (APK & AAB, offline-verified, `x86_64` emulator runtime-verified across Systems A–E).
+  - `AGP 8.7.3` + `Gradle 8.9` + `Kotlin 2.0.21` + `OpenJDK 17` + `compileSdk 36` (APK & AAB with String Vault, offline-verified and `x86_64` emulator runtime-verified; Jetpack Compose `2.0.21` AAB offline-verified).
+- **Verified project layouts**: Standard `:app`, `:app` + `:corelib` library module, product-flavor release variants (`bundleProRelease` / `proRelease`), dynamic-feature `:feature_pay` AAB (with R8; System B Vault requires single-module/base targeting), and dual-ABI (`arm64-v8a`, `x86_64`) NDK CMake builds.
+- **Supported artifacts & signing**: Release APKs (`assemble*Release*`) and Android App Bundles (`bundle*Release*` `.aab`, `jarsigner` upload signing, `CHK-AAB-01`, `bundletool 1.17.2` `validate` / `build-apks` / `install-apks`). When distributing via Google Play App Signing, set `android.signing.play_app_signing_cert_sha256` to the final Play distribution certificate SHA-256 (distinct from the local upload key).
+- **Bundletool setup**: Place `bundletool-all-1.17.2.jar` in `~/.appshield_cache/bundletool/`, set `APPSHIELD_BUNDLETOOL_PATH`, or pass `--bundletool <path>`. Run `appshield doctor` to verify discovery.
+- **Framework scope**: Android wrapper projects (such as Flutter Android wrappers) can expose prebuilt `.so` binaries (`libapp.so`, `libflutter.so`) to System C ELF checks, but Dart/JS application code is not protected by R8 or the String Vault; Flutter's `includeBuild` + AGP `9.0.1` wrapper layout and React Native CLI were not built end-to-end.
+- **Migrating from v0.1.0**: Existing APK `appshield.yaml` configs work unchanged (`artifact_format: apk` is the default). To produce a protected `.aab`, pass `--format aab` (or set `android.artifact_format: aab` and `android.gradle_task: bundleRelease`).
 - **Module exclusions**: `exclude_modules` and `exclude_packages` keep third-party and excluded modules out of transform scope.
-- **Unsupported**: Android App Bundles (`bundle*` / `.aab`), `debug` builds, standalone precompiled APKs without Gradle source context, and iOS (`FR-030`) / Windows (`FR-031`) targets (deferred).
+- **Unsupported**: `debug` builds, standalone precompiled APKs without Gradle source context, and iOS (`FR-030`) / Windows (`FR-031`) targets (deferred).
 
 ## Limitations
 
@@ -140,7 +149,7 @@ Client-side protections running on user-controlled devices raise the reverse-eng
 - [docs/EXAMPLES.md](docs/EXAMPLES.md) — End-to-end configuration, profiles, and troubleshooting
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Technical architecture and subsystem boundaries
 - [PRD.md](PRD.md) — Product requirements and completion status
-- [CHANGELOG.md](CHANGELOG.md) — Release history for `0.1.0`
+- [CHANGELOG.md](CHANGELOG.md) — Release history for `0.1.0` and `0.2.0`
 - [docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md](docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md) — Independent adversarial attack audit
 - [docs/FINAL_PRODUCTION_READINESS_AUDIT.md](docs/FINAL_PRODUCTION_READINESS_AUDIT.md) — System G readiness assessment
 
