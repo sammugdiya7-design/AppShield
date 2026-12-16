@@ -16,6 +16,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from appshield.aab import (
+    AabError,
+    inspect_aab,
+    inspect_aab_dex,
+    inspect_aab_dex_raw_strings,
+    inspect_aab_dex_vault_evidence,
+)
+from appshield.artifacts import ArtifactTypeError, detect_artifact_kind
 from appshield.config import (
     CANONICAL_VERIFICATION_CHECKS,
     CHECK_KEY_TO_ID,
@@ -44,7 +52,9 @@ from appshield.gradle import GradleBuildResult
 from appshield.mapping import MappingParseError, R8MappingSummary, parse_r8_mapping
 from appshield.signing import (
     find_apksigner,
+    find_jarsigner,
     find_zipalign,
+    verify_aab_signature,
     verify_apk_signature,
     verify_zipalign,
 )
@@ -497,15 +507,19 @@ class VerificationReport:
         """
         sig_type = self.artifact.get("signature_type", "unsigned")
         has_valid_sig = sig_type in ("test_signed", "production_signed")
+        is_aab = self.artifact.get("artifact_kind") == "aab" or any(
+            c.check_id == "CHK-AAB-01" for c in self.objective_checks
+        )
         sig_check_passed = any(
             c.check_id == "CHK-SIG-01" and c.status == "PASS"
             for c in self.objective_checks
         )
+        pkg_check_id = "CHK-AAB-01" if is_aab else "CHK-APK-01"
         apk_check_passed = any(
-            c.check_id == "CHK-APK-01" and c.status == "PASS"
+            c.check_id == pkg_check_id and c.status == "PASS"
             for c in self.objective_checks
         )
-        aln_check_passed = any(
+        aln_check_passed = is_aab or any(
             c.check_id == "CHK-ALN-01" and c.status == "PASS"
             for c in self.objective_checks
         )
@@ -643,7 +657,14 @@ def evaluate_verification_policy(
             ),
         )
 
-    applicable_mandatory = {"CHK-APK-01", "CHK-SYM-01", "CHK-ALN-01"}
+    is_aab = report.artifact.get("artifact_kind") == "aab" or any(
+        c.check_id == "CHK-AAB-01" for c in report.objective_checks
+    )
+    applicable_mandatory = (
+        {"CHK-AAB-01", "CHK-SYM-01"}
+        if is_aab
+        else {"CHK-APK-01", "CHK-SYM-01", "CHK-ALN-01"}
+    )
     if require_build_check:
         applicable_mandatory.add("CHK-BLD-01")
     if sig_required:
@@ -760,6 +781,16 @@ def evaluate_verification_policy(
     )
 
 
+def _is_aab_artifact(path: Path) -> bool:
+    """Safely detect whether `path` is an `.aab` bundle without failing on stub test bytes."""
+    if not path.is_file():
+        return path.suffix.lower() == ".aab"
+    try:
+        return detect_artifact_kind(path) == "aab"
+    except ArtifactTypeError:
+        return path.suffix.lower() == ".aab"
+
+
 class VerificationEngine:
     """
     Executes the suite of 7 objective empirical verification checks
@@ -871,6 +902,107 @@ class VerificationEngine:
             observed_metric=f"Build failed with exit code {build_result.exit_code}",
             details={"exit_code": build_result.exit_code},
             recommendation="Inspect Gradle build logs and fix compilation or packaging errors.",
+        )
+
+    def check_aab_01(
+        self, aab_path: Path, dex_summary: ApkDexSummary | None
+    ) -> ObjectiveCheckResult:
+        """
+        CHK-AAB-01: Android App Bundle structure, BundleConfig.pb, and DEX validity.
+        """
+        proves = (
+            "Proves that the AAB is a structurally valid Android App Bundle containing "
+            "BundleConfig.pb, module manifests, and parseable DEX bytecode."
+        )
+        does_not_prove = "Does not prove the application bytecode is obfuscated, resilient, or Google Play approved."
+
+        if not aab_path.is_file():
+            return ObjectiveCheckResult(
+                check_id="CHK-AAB-01",
+                name="App Bundle Structure and DEX Validity",
+                category="structure",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="Target AAB file does not exist on disk",
+                details={"path": str(aab_path)},
+            )
+
+        try:
+            summary = inspect_aab(aab_path)
+        except (AabError, OSError) as exc:
+            return ObjectiveCheckResult(
+                check_id="CHK-AAB-01",
+                name="App Bundle Structure and DEX Validity",
+                category="structure",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=f"AAB structure validation failed: {exc}",
+                details={"error": str(exc)},
+                recommendation="Ensure the AAB was produced by a valid Android Gradle bundleRelease build.",
+            )
+
+        if not summary.has_bundle_config or not summary.modules:
+            return ObjectiveCheckResult(
+                check_id="CHK-AAB-01",
+                name="App Bundle Structure and DEX Validity",
+                category="structure",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="AAB structure validation failed: Missing BundleConfig.pb or modules",
+                details={"has_bundle_config": summary.has_bundle_config},
+                recommendation="Ensure the AAB was produced by a valid Android Gradle bundleRelease build.",
+            )
+
+        if (
+            dex_summary is None
+            or dex_summary.errors
+            or dex_summary.dex_files_count == 0
+        ):
+            err_msg = (
+                "; ".join(dex_summary.errors)
+                if dex_summary and dex_summary.errors
+                else "No parseable DEX files found in AAB modules"
+            )
+            return ObjectiveCheckResult(
+                check_id="CHK-AAB-01",
+                name="App Bundle Structure and DEX Validity",
+                category="structure",
+                outcome="FAILED",
+                status="FAIL",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=f"AAB DEX verification failed: {err_msg}",
+                details={"errors": dex_summary.errors if dex_summary else []},
+            )
+
+        native_libs_total = sum(len(v) for v in summary.native_libs_by_abi.values())
+        return ObjectiveCheckResult(
+            check_id="CHK-AAB-01",
+            name="App Bundle Structure and DEX Validity",
+            category="structure",
+            outcome="VERIFIED",
+            status="PASS",
+            what_it_proves=proves,
+            what_it_does_not_prove=does_not_prove,
+            observed_metric=(
+                f"Valid AAB ({len(summary.modules)} module(s), {dex_summary.dex_files_count} DEX, "
+                f"{dex_summary.total_classes_count} classes, ABIs={list(summary.native_abis) or ['none']})"
+            ),
+            details={
+                "has_bundle_config": summary.has_bundle_config,
+                "modules": sorted(summary.modules.keys()),
+                "dex_files_count": dex_summary.dex_files_count,
+                "total_classes_count": dex_summary.total_classes_count,
+                "native_abis": list(summary.native_abis),
+                "native_libs_count": native_libs_total,
+                "assets_count": len(summary.assets),
+            },
         )
 
     def check_apk_01(
@@ -1300,6 +1432,53 @@ class VerificationEngine:
                 recommendation="Enable signing in appshield.yaml to verify cryptographic signature integrity.",
             )
 
+        if _is_aab_artifact(apk_path):
+            jarsigner_bin = find_jarsigner()
+            if jarsigner_bin is None:
+                return ObjectiveCheckResult(
+                    check_id="CHK-SIG-01",
+                    name="Cryptographic Signature Verification",
+                    category="signature",
+                    outcome="UNSUPPORTED",
+                    status="SKIPPED",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric="jarsigner tool not found in JAVA_HOME/bin or PATH",
+                    details={"jarsigner_found": False, "artifact_kind": "aab"},
+                    recommendation="Install JDK 17+ to verify AAB signatures with jarsigner.",
+                )
+            aab_sig = verify_aab_signature(apk_path, jarsigner_path=jarsigner_bin)
+            if not aab_sig.is_valid:
+                err_summary = "; ".join(aab_sig.errors) or "Invalid AAB signature"
+                return ObjectiveCheckResult(
+                    check_id="CHK-SIG-01",
+                    name="Cryptographic Signature Verification",
+                    category="signature",
+                    outcome="FAILED",
+                    status="FAIL",
+                    what_it_proves=proves,
+                    what_it_does_not_prove=does_not_prove,
+                    observed_metric=f"AAB signature verification failed: {err_summary}",
+                    details={"errors": aab_sig.errors, "artifact_kind": "aab"},
+                )
+            sig_label = "production" if signing_config.is_production else "test"
+            return ObjectiveCheckResult(
+                check_id="CHK-SIG-01",
+                name="Cryptographic Signature Verification",
+                category="signature",
+                outcome="VERIFIED",
+                status="PASS",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric=f"Cryptographically verified AAB JAR signature ({sig_label}-signed via jarsigner)",
+                details={
+                    "schemes": ["jar"],
+                    "signer_dn": aab_sig.signer_certificate_dn or "Unknown",
+                    "is_production": signing_config.is_production,
+                    "artifact_kind": "aab",
+                },
+            )
+
         apksigner_bin = find_apksigner()
         if apksigner_bin is None:
             return ObjectiveCheckResult(
@@ -1369,6 +1548,19 @@ class VerificationEngine:
         """
         proves = "Proves that uncompressed archive entries start at 4-byte boundaries suitable for Android OS mmap."
         does_not_prove = "Pure packaging format compliance check. Provides zero anti-tamper or security guarantee."
+
+        if _is_aab_artifact(apk_path):
+            return ObjectiveCheckResult(
+                check_id="CHK-ALN-01",
+                name="Zip Alignment Verification",
+                category="integrity",
+                outcome="INFORMATIONAL",
+                status="INFO",
+                what_it_proves=proves,
+                what_it_does_not_prove=does_not_prove,
+                observed_metric="AAB archive inspected (zipalign applies to extracted APKs, not .aab bundles)",
+                details={"artifact_kind": "aab", "applies_to_aab": False},
+            )
 
         tool = find_zipalign()
         if tool is None:
@@ -2225,12 +2417,20 @@ class VerificationEngine:
                     )
 
         try:
-            raw_dex_strings = inspect_apk_dex_raw_strings(apk_path)
-            dex_summary = inspect_apk_dex(apk_path)
-            dex_evidence = inspect_apk_dex_vault_evidence(
-                apk_path,
-                target_vault_descriptors=expected_vault_descriptors or None,
-            )
+            if _is_aab_artifact(apk_path):
+                raw_dex_strings = inspect_aab_dex_raw_strings(apk_path)
+                dex_summary = inspect_aab_dex(apk_path)
+                dex_evidence = inspect_aab_dex_vault_evidence(
+                    apk_path,
+                    target_vault_descriptors=expected_vault_descriptors or None,
+                )
+            else:
+                raw_dex_strings = inspect_apk_dex_raw_strings(apk_path)
+                dex_summary = inspect_apk_dex(apk_path)
+                dex_evidence = inspect_apk_dex_vault_evidence(
+                    apk_path,
+                    target_vault_descriptors=expected_vault_descriptors or None,
+                )
         except (DexError, FileNotFoundError, OSError) as exc:
             safe_err = redact_diagnostic_text(str(exc), sensitive_check_literals)
             return ObjectiveCheckResult(
@@ -2613,12 +2813,14 @@ class VerificationEngine:
         from appshield.native_discovery import inspect_packaged_native_libraries
         from appshield.native_protection import compute_jni_symbol_name
 
-        # Check APK never leaks private symbol artifacts
+        # Check APK/AAB never leaks private symbol artifacts (BUNDLE-METADATA/ in AAB is AGP Play symbolication metadata)
+        is_aab = _is_aab_artifact(apk_path)
         with zipfile.ZipFile(apk_path, "r") as zf:
             leaked_sym_entries = [
                 n
                 for n in zf.namelist()
-                if n.endswith(
+                if not (is_aab and n.startswith("BUNDLE-METADATA/"))
+                and n.endswith(
                     (
                         ".sym",
                         ".map",
@@ -3611,6 +3813,7 @@ class VerificationEngine:
         Ensures the mapping file and build artifacts belong to the exact build session.
         """
         resolved_apk = apk_path.resolve()
+        artifact_kind = "aab" if _is_aab_artifact(resolved_apk) else "apk"
 
         verification_enabled = (
             verification_config.enabled if verification_config is not None else True
@@ -3664,12 +3867,17 @@ class VerificationEngine:
         evidence_errors: list[str] = []
         mapping_provenance_errors: list[str] = []
         if build_result is not None:
+            expected_artifact = (
+                build_result.aab_path
+                if artifact_kind == "aab" and build_result.aab_path is not None
+                else build_result.apk_path
+            )
             if (
-                build_result.apk_path is not None
-                and resolved_apk != build_result.apk_path.resolve()
+                expected_artifact is not None
+                and resolved_apk != expected_artifact.resolve()
             ):
                 evidence_errors.append(
-                    f"APK path '{resolved_apk}' does not match build result artifact '{build_result.apk_path.resolve()}'"
+                    f"Artifact path '{resolved_apk}' does not match build result artifact '{expected_artifact.resolve()}'"
                 )
             if build_result.mapping_file is not None:
                 if mapping_resolved is None:
@@ -3734,7 +3942,11 @@ class VerificationEngine:
         dex_summary: ApkDexSummary | None = None
         if enabled_check_ids & dex_dependent_ids:
             try:
-                dex_summary = inspect_apk_dex(resolved_apk)
+                dex_summary = (
+                    inspect_aab_dex(resolved_apk)
+                    if artifact_kind == "aab"
+                    else inspect_apk_dex(resolved_apk)
+                )
             except (DexError, OSError) as e:
                 dex_summary = ApkDexSummary(
                     dex_files_count=0,
@@ -3788,11 +4000,17 @@ class VerificationEngine:
                 verification_enabled,
                 True,
             ),
-            self.check_apk_01(resolved_apk, dex_summary)
+            (
+                self.check_aab_01(resolved_apk, dex_summary)
+                if artifact_kind == "aab"
+                else self.check_apk_01(resolved_apk, dex_summary)
+            )
             if "CHK-APK-01" in enabled_check_ids
             else self._build_disabled_check_result(
-                "CHK-APK-01",
-                "APK Structure and DEX Validity",
+                "CHK-AAB-01" if artifact_kind == "aab" else "CHK-APK-01",
+                "App Bundle Structure and DEX Validity"
+                if artifact_kind == "aab"
+                else "APK Structure and DEX Validity",
                 "structure",
                 "apk_structure",
                 verification_enabled,
@@ -4132,6 +4350,10 @@ class VerificationEngine:
         )
         vault_required = bool(dp_enabled or transform_expected or vault_applied)
         mandatory_ids = set(MANDATORY_ACCEPTANCE_CHECK_IDS)
+        if artifact_kind == "aab":
+            mandatory_ids.discard("CHK-APK-01")
+            mandatory_ids.discard("CHK-ALN-01")
+            mandatory_ids.add("CHK-AAB-01")
         if sig_required:
             mandatory_ids.add("CHK-SIG-01")
         if vault_required:
@@ -4192,6 +4414,7 @@ class VerificationEngine:
         artifact_dict: dict[str, Any] = {
             "name": resolved_apk.name if resolved_apk.is_file() else str(apk_path),
             "path": str(resolved_apk),
+            "artifact_kind": artifact_kind,
             "sha256": apk_sha256,
             "size_bytes": apk_size,
             "is_real_build": is_real_build,

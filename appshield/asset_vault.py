@@ -327,19 +327,50 @@ def verify_asset_vault_apk(
     issues: list[str] = []
     with zipfile.ZipFile(apk_path, "r") as zf:
         names = set(zf.namelist())
-        if f"assets/{ASSET_VAULT_INDEX}" not in names:
-            issues.append(f"Missing assets/{ASSET_VAULT_INDEX} in APK.")
+        is_aab = "BundleConfig.pb" in names or any(
+            n.endswith("/assets/" + ASSET_VAULT_INDEX) for n in names
+        )
+        if not is_aab:
+            if f"assets/{ASSET_VAULT_INDEX}" not in names:
+                issues.append(f"Missing assets/{ASSET_VAULT_INDEX} in APK.")
+        else:
+            if not any(n.endswith(f"/assets/{ASSET_VAULT_INDEX}") for n in names):
+                issues.append(f"Missing <module>/assets/{ASSET_VAULT_INDEX} in AAB.")
         for entry in ledger.entries:
-            plain_zip = f"assets/{entry.original_rel_path}"
-            enc_zip = f"assets/{entry.encrypted_rel_path}"
-            if plain_zip in names:
-                issues.append(
-                    f"Plaintext asset leaked into packaged APK: '{plain_zip}'."
-                )
-            if enc_zip not in names:
-                issues.append(f"Encrypted asset missing from APK: '{enc_zip}'.")
+            if not is_aab:
+                plain_zip = f"assets/{entry.original_rel_path}"
+                enc_zip = f"assets/{entry.encrypted_rel_path}"
+                if plain_zip in names:
+                    issues.append(
+                        f"Plaintext asset leaked into packaged APK: '{plain_zip}'."
+                    )
+                if enc_zip not in names:
+                    issues.append(f"Encrypted asset missing from APK: '{enc_zip}'.")
+                else:
+                    blob = zf.read(enc_zip)
+                    if len(blob) < 28:
+                        issues.append(f"Encrypted asset '{enc_zip}' is truncated.")
             else:
-                blob = zf.read(enc_zip)
-                if len(blob) < 28:
-                    issues.append(f"Encrypted asset '{enc_zip}' is truncated.")
+                plain_matches = [
+                    n for n in names if n.endswith(f"/assets/{entry.original_rel_path}")
+                ]
+                enc_matches = [
+                    n
+                    for n in names
+                    if n.endswith(f"/assets/{entry.encrypted_rel_path}")
+                ]
+                if plain_matches:
+                    issues.append(
+                        f"Plaintext asset leaked into packaged AAB: '{plain_matches[0]}'."
+                    )
+                if not enc_matches:
+                    issues.append(
+                        f"Encrypted asset missing from AAB: '<module>/assets/{entry.encrypted_rel_path}'."
+                    )
+                else:
+                    blob = zf.read(enc_matches[0])
+                    if len(blob) < 28:
+                        issues.append(
+                            f"Encrypted asset '{enc_matches[0]}' is truncated."
+                        )
     return len(issues) == 0, issues
