@@ -1,11 +1,11 @@
 # AppShield
 
 [![CI](https://github.com/sammugdiya7-design/AppShield/actions/workflows/ci.yml/badge.svg)](https://github.com/sammugdiya7-design/AppShield/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/sammugdiya7-design/AppShield?include_prereleases)](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0)
+[![Release](https://img.shields.io/github/v/release/sammugdiya7-design/AppShield?include_prereleases)](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-AppShield is a local-first, offline-by-default CLI for hardening and verifying Android release APKs and Android App Bundles (`.aab`). It stages your Gradle project into an isolated temporary directory, leaves the original source tree untouched, applies layered build-time protections, and verifies the compiled binary against objective checks before exporting an artifact.
+AppShield is a local-first, offline-by-default CLI for hardening and verifying Android release APKs and Android App Bundles (`.aab`). It stages your Gradle project into a temporary workspace directory (filesystem copy isolation with SHA-256 source-immutability verification, not an OS-level kernel security sandbox), leaves the original source tree untouched, applies layered build-time protections, and verifies the compiled binary against objective checks before exporting an artifact.
 
 It is built for Android developers and security engineers who want verifiable R8, string, asset, native, and licensing protections without cloud build plugins or automatic telemetry.
 
@@ -21,14 +21,14 @@ It is built for Android developers and security engineers who want verifiable R8
 
 ## Installation
 
-AppShield `0.1.0` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17 (`JAVA_HOME`), Android SDK (`ANDROID_HOME`, Platform 34, Build-Tools `34.0.0`), Gradle `8.2+`, and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
+AppShield `0.2.0` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17 (`JAVA_HOME`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`), Gradle `8.2+`, and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
 
-Install from the published [v0.1.0 GitHub Release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0) wheel (PyPI is not published yet):
+Install from the [v0.2.0 GitHub Pre-release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) wheel (the previous [v0.1.0 release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0) remains available; PyPI is not published yet):
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install appshield-0.1.0-py3-none-any.whl
+pip install appshield-0.2.0-py3-none-any.whl
 ```
 
 Or install from a local clone:
@@ -111,16 +111,21 @@ See [docs/EXAMPLES.md](docs/EXAMPLES.md) for a full configuration including nati
 
 ## Verification
 
-`appshield protect` writes the signed APK, `audit_report.json`, `audit_report.md`, and `<apk_stem>.evidence.json` to `--output-dir` while keeping `mapping.txt` and unstripped native symbols in their separate output paths. You can re-verify an APK outside the build session:
+`appshield protect` writes the signed APK or AAB, `audit_report.json`, `audit_report.md`, and `<artifact_stem>.evidence.json` to `--output-dir` while keeping `mapping.txt` and unstripped native symbols in their separate output paths. You can re-verify an APK or AAB outside the build session:
 
 ```bash
 appshield verify dist/protected/sample_app-release-protected.apk \
   -c appshield.yaml \
   -m mapping.txt \
   --evidence dist/protected/sample_app-release-protected.evidence.json
+
+appshield verify dist/protected/sample_app-release-protected.aab \
+  -c appshield.yaml \
+  -m mapping.txt \
+  --evidence dist/protected/sample_app-release-protected.evidence.json
 ```
 
-If `--evidence-public-key` is omitted, AppShield classifies the sidecar as `UNVERIFIED_SIDECAR` (bound to the APK's SHA-256, but not cryptographically authenticated). Passing `--evidence-public-key` enforces ECDSA P-256 signature verification on the evidence bundle. Checks that require build-session-only secrets (such as the ephemeral runtime HMAC key) are reported honestly as missing rather than faked.
+An unsigned `.evidence.json` sidecar provides integrity binding (`apk_sha256`) to the exact artifact, not cryptographic authenticity, and is reported as `UNVERIFIED_SIDECAR` (an attacker who alters both the artifact and sidecar can recompute the hash). To verify authenticity, sign the evidence bundle and pass a separately trusted ECDSA P-256 public key via `--evidence-public-key`. Checks that require build-session-only secrets (such as the ephemeral runtime HMAC key) are reported honestly as missing rather than faked.
 
 ## Compatibility
 

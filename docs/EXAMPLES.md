@@ -1,6 +1,6 @@
 # AppShield Quick-Start Examples
 
-This guide walks through installing AppShield `0.1.0`, checking your toolchain, generating an offline ECDSA P-256 license, protecting an Android Gradle project, and verifying the resulting APK.
+This guide walks through installing AppShield `0.2.0`, checking your toolchain, generating an offline ECDSA P-256 license, protecting an Android Gradle project, and verifying the resulting APK or AAB.
 
 ---
 
@@ -9,7 +9,7 @@ This guide walks through installing AppShield `0.1.0`, checking your toolchain, 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install --no-index --find-links .\dist appshield-0.1.0-py3-none-any.whl
+pip install --no-index --find-links .\dist appshield-0.2.0-py3-none-any.whl
 
 appshield --version
 appshield info
@@ -98,11 +98,13 @@ licensing:
 ## 4. Protect and Verify
 
 ```bash
-# Optional FR-021 protection profile: standard | enhanced | maximum
+# Protect an APK or AAB (fr-021 profile: standard | enhanced | maximum)
 appshield protect -c appshield.yaml --profile maximum --output-dir dist/protected --mapping-out mapping.txt --native-symbols-out native_symbols
+appshield protect -c appshield.yaml --format aab --output-dir dist/protected --mapping-out mapping.txt --native-symbols-out native_symbols
 
-# Verify using the auto-exported .evidence.json bundle (or pass --evidence-public-key for ECDSA provenance)
+# Verify using the auto-exported .evidence.json bundle (pass --evidence-public-key for ECDSA authenticity)
 appshield verify dist/protected/native_jni_sample-release-protected.apk -c appshield.yaml -m mapping.txt --evidence dist/protected/native_jni_sample-release-protected.evidence.json
+appshield verify dist/protected/native_jni_sample-release-protected.aab -c appshield.yaml -m mapping.txt --evidence dist/protected/native_jni_sample-release-protected.evidence.json
 ```
 
 ---
@@ -113,7 +115,7 @@ appshield verify dist/protected/native_jni_sample-release-protected.apk -c appsh
 - **Stale Evidence Bundle**: `appshield verify` hashes the APK and rejects `.evidence.json` files whose `apk_sha256` does not match; re-run `appshield protect` to regenerate matching evidence.
 - **Upgrade / Uninstall**:
 ```powershell
-pip install --upgrade --no-index --find-links .\dist appshield-0.1.0-py3-none-any.whl
+pip install --upgrade --no-index --find-links .\dist appshield-0.2.0-py3-none-any.whl
 pip uninstall -y appshield
 ```
 # Protect offline while retaining R8 mapping and unstripped native symbols privately
