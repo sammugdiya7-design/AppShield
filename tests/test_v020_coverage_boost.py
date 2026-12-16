@@ -33,6 +33,12 @@ from appshield.gradle import (
     locate_build_aab,
     validate_aab_file,
 )
+from appshield.licensing import (
+    generate_ecdsa_keypair,
+    sign_license,
+    verify_licensing_and_authenticity_artifacts,
+)
+from appshield.mapping import parse_r8_mapping
 from appshield.signing import (
     ProductionSigningError,
     SigningCredentialError,
@@ -40,6 +46,7 @@ from appshield.signing import (
     sign_aab,
     sign_and_verify_aab,
     verify_aab_signature,
+    verify_artifact_signature,
 )
 from appshield.verify import VerificationEngine
 
@@ -375,3 +382,79 @@ def test_verify_chk_aab_01_failures_and_asset_vault_aab(tmp_path: Path) -> None:
     assert ok_leak is False
     assert any("Plaintext asset leaked" in i for i in issues_leak)
     assert _make_minimal_dex()
+
+
+def test_compose_hyphenated_r8_mapping_and_aab_licensing(tmp_path: Path) -> None:
+    map_file = tmp_path / "mapping.txt"
+    map_file.write_text(
+        "com.appshield.compose.ComposableSingletons$MainActivityKt$lambda-1$1 -> s4:\n"
+        "    void invoke-lambda-0(androidx.compose.runtime.Composer) -> a\n"
+        "    int $stable-tag -> a\n",
+        encoding="utf-8",
+    )
+    summary = parse_r8_mapping(map_file)
+    assert (
+        "com.appshield.compose.ComposableSingletons$MainActivityKt$lambda-1$1"
+        in summary.classes
+    )
+
+    priv_k, pub_k, _ = generate_ecdsa_keypair(
+        tmp_path / "priv.b64", tmp_path / "pub.b64", overwrite=True
+    )
+    cert_sha = "a" * 64
+    lic_env = sign_license(
+        private_key_path=priv_k,
+        public_key_path=pub_k,
+        package_name="com.example.aab",
+        expected_cert_sha256=cert_sha,
+        enabled_features=("string_vault",),
+        license_id="reg-aab-01",
+        valid_days=10,
+        development_mode=True,
+    )
+    aab_lic = _write_synthetic_aab(
+        tmp_path / "licensed.aab",
+        extra_entries={
+            "base/assets/appshield_license_pubkey.b64": pub_k.read_bytes(),
+            "base/assets/appshield_license.json": lic_env.to_json().encode("utf-8"),
+            "base/assets/appshield_server_auth.json": b'{"enabled":false}',
+        },
+    )
+    from types import SimpleNamespace
+
+    from appshield.config import LicensingConfig
+    from appshield.signing import ApkSignatureVerificationResult
+
+    fake_dex = SimpleNamespace(
+        unique_class_descriptors=["Lcom/appshield/licensing/AppShieldLicenseVerifier;"]
+    )
+    fake_sig = ApkSignatureVerificationResult(
+        is_valid=True,
+        v1_scheme_signed=True,
+        signer_certificate_dn="CN=Test",
+        signer_cert_sha256=cert_sha,
+    )
+    with patch("appshield.licensing.verify_artifact_signature", return_value=fake_sig):
+        lic_ok, auth_ok, _lm, _am, _ln, _an, details = (
+            verify_licensing_and_authenticity_artifacts(
+                apk_path=aab_lic,
+                dex_summary=fake_dex,  # type: ignore[arg-type]
+                licensing_config=LicensingConfig(enabled=True, mode="development"),
+                expected_package_name="com.example.aab",
+                expected_cert_sha256=cert_sha,
+            )
+        )
+    assert lic_ok is True
+    assert auth_ok is True
+    assert details["license_status"] == "DEVELOPMENT_VALID"
+
+    with patch("appshield.signing.verify_aab_signature") as mock_aab_sig:
+        mock_aab_sig.return_value.is_valid = True
+        mock_aab_sig.return_value.jar_verified = True
+        mock_aab_sig.return_value.signer_certificate_dn = "CN=Test"
+        mock_aab_sig.return_value.signer_cert_sha256 = cert_sha
+        mock_aab_sig.return_value.errors = []
+        mock_aab_sig.return_value.raw_output = "jar verified."
+        sig_out = verify_artifact_signature(aab_lic)
+        assert sig_out.is_valid is True
+        assert sig_out.signer_cert_sha256 == cert_sha
