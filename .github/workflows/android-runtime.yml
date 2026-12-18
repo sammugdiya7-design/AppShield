@@ -51,6 +51,7 @@ jobs:
 
       - name: Verify KVM availability and doctor prerequisites
         run: |
+          sudo chmod 666 /dev/kvm
           ls -l /dev/kvm
           export PATH="$HOME/.gradle/gradle-8.2/bin:$PATH"
           appshield doctor --project-dir tests/fixtures/sample_android_gradle_project
@@ -175,6 +176,7 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
+          disable-linux-hw-accel: false
           script: |
             set -euo pipefail
             VAL_ROOT="/tmp/appshield_ci_val"
