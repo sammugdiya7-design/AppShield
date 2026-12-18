@@ -103,6 +103,9 @@ jobs:
           java-version: "17"
           distribution: "temurin"
 
+      - name: Bootstrap offline ASM, Gradle, and bundletool caches
+        run: python scripts/bootstrap_deps.py --authorize-network
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
