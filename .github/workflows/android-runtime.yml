@@ -1,0 +1,216 @@
+name: Android Runtime Validation
+
+on:
+  push:
+    branches: [ "master", "v0.2.1-dev" ]
+  pull_request:
+    branches: [ "master", "v0.2.1-dev" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-runtime:
+    name: Android APK & AAB Runtime (API 34 x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Install AppShield
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Bootstrap ASM, Gradle, and bundletool caches
+        run: python scripts/bootstrap_deps.py --authorize-network
+
+      - name: Install Android SDK 34, Build-Tools 34.0.0, NDK 30.0.16248370, CMake 3.22.1
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;30.0.16248370" \
+            "cmake;3.22.1"
+
+      - name: Verify KVM availability and doctor prerequisites
+        run: |
+          ls -l /dev/kvm
+          export PATH="$HOME/.gradle/gradle-8.2/bin:$PATH"
+          appshield doctor --project-dir tests/fixtures/sample_android_gradle_project
+
+      - name: Build protected APK and AAB (initial Gradle cache warm-up + offline protect)
+        env:
+          APPSHIELD_KS_PASS: testpass123
+          APPSHIELD_KEY_PASS: testpass123
+        run: |
+          export PATH="$HOME/.gradle/gradle-8.2/bin:$PATH"
+          VAL_ROOT="/tmp/appshield_ci_val"
+          mkdir -p "$VAL_ROOT"
+          keytool -genkeypair -keystore "$VAL_ROOT/test.jks" \
+            -storepass "$APPSHIELD_KS_PASS" -keypass "$APPSHIELD_KEY_PASS" \
+            -alias testkey -keyalg RSA -keysize 2048 -validity 365 \
+            -dname "CN=AppShieldCI,O=Test,C=US"
+          appshield license keygen \
+            --private-out "$VAL_ROOT/ev_priv.pem" \
+            --public-out "$VAL_ROOT/ev_pub.pem"
+
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          val = Path("/tmp/appshield_ci_val")
+          ks = str(val / "test.jks")
+          (val / "sample_apk.json").write_text(json.dumps({
+              "version": "1.0",
+              "project_name": "SampleV021CI",
+              "platform": "android",
+              "input": {
+                  "project_dir": str(Path("tests/fixtures/sample_android_gradle_project").resolve()),
+                  "verify_source_immutability": True,
+              },
+              "output": {"dir": str(val / "out_sample_apk"), "overwrite_existing": True},
+              "android": {
+                  "project_type": "gradle",
+                  "build_variant": "release",
+                  "gradle_task": "assembleRelease",
+                  "artifact_format": "apk",
+                  "offline": True,
+                  "signing": {
+                      "enabled": True,
+                      "is_production": False,
+                      "keystore_path": ks,
+                      "key_alias": "testkey",
+                      "keystore_password_env": "APPSHIELD_KS_PASS",
+                      "key_password_env": "APPSHIELD_KEY_PASS",
+                  },
+              },
+              "data_protection": {"enabled": True, "selection_mode": "all_app_classes"},
+          }, indent=2), encoding="utf-8")
+          (val / "native_aab.json").write_text(json.dumps({
+              "version": "1.0",
+              "project_name": "NativeJniV021CI",
+              "platform": "android",
+              "input": {
+                  "project_dir": str(Path("tests/fixtures/native_jni_sample").resolve()),
+                  "verify_source_immutability": True,
+              },
+              "output": {"dir": str(val / "out_native_aab"), "overwrite_existing": True},
+              "android": {
+                  "project_type": "gradle",
+                  "build_variant": "release",
+                  "gradle_task": "bundleRelease",
+                  "artifact_format": "aab",
+                  "offline": True,
+                  "signing": {
+                      "enabled": True,
+                      "is_production": False,
+                      "keystore_path": ks,
+                      "key_alias": "testkey",
+                      "keystore_password_env": "APPSHIELD_KS_PASS",
+                      "key_password_env": "APPSHIELD_KEY_PASS",
+                  },
+              },
+              "data_protection": {"enabled": True, "selection_mode": "all_app_classes"},
+              "native_protection": {"enabled": True, "mode": "protect"},
+          }, indent=2), encoding="utf-8")
+          PY
+
+          # Warm AGP/R8 dependency cache on first run, then verify offline protection
+          appshield protect -c "$VAL_ROOT/sample_apk.json" \
+            --allow-network-dependencies \
+            --mapping-out "$VAL_ROOT/sample_mapping.txt" \
+            --evidence-signing-key "$VAL_ROOT/ev_priv.pem"
+
+          appshield protect -c "$VAL_ROOT/sample_apk.json" \
+            --overwrite \
+            --mapping-out "$VAL_ROOT/sample_mapping.txt" \
+            --evidence-signing-key "$VAL_ROOT/ev_priv.pem"
+
+          appshield verify "$VAL_ROOT/out_sample_apk/SampleV021CI-release-protected.apk" \
+            -c "$VAL_ROOT/sample_apk.json" \
+            -m "$VAL_ROOT/sample_mapping.txt" \
+            --evidence "$VAL_ROOT/out_sample_apk/SampleV021CI-release-protected.evidence.json" \
+            --evidence-public-key "$VAL_ROOT/ev_pub.pem"
+
+          appshield protect -c "$VAL_ROOT/native_aab.json" \
+            --mapping-out "$VAL_ROOT/native_mapping.txt" \
+            --native-symbols-out "$VAL_ROOT/native_syms" \
+            --evidence-signing-key "$VAL_ROOT/ev_priv.pem"
+
+          BT_JAR="$HOME/.appshield_cache/bundletool/bundletool-all-1.17.2.jar"
+          java -jar "$BT_JAR" validate \
+            --bundle="$VAL_ROOT/out_native_aab/NativeJniV021CI-release-protected.aab"
+          java -jar "$BT_JAR" build-apks \
+            --bundle="$VAL_ROOT/out_native_aab/NativeJniV021CI-release-protected.aab" \
+            --output="$VAL_ROOT/native_universal.apks" \
+            --mode=universal \
+            --ks="$VAL_ROOT/test.jks" \
+            --ks-pass="pass:$APPSHIELD_KS_PASS" \
+            --ks-key-alias="testkey" \
+            --key-pass="pass:$APPSHIELD_KEY_PASS" \
+            --overwrite
+
+      - name: Run APK & AAB-derived APK runtime smoke tests on API 34 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            VAL_ROOT="/tmp/appshield_ci_val"
+            BT_JAR="$HOME/.appshield_cache/bundletool/bundletool-all-1.17.2.jar"
+
+            echo "=== 1. Install and launch protected SampleV021CI APK ==="
+            adb install -r "$VAL_ROOT/out_sample_apk/SampleV021CI-release-protected.apk"
+            adb logcat -c
+            SAMPLE_LAUNCH=$(adb shell am start -W -n com.appshield.sample/.MainActivity)
+            echo "$SAMPLE_LAUNCH"
+            echo "$SAMPLE_LAUNCH" | grep -q "Status: ok"
+            sleep 2
+            SAMPLE_PID=$(adb shell pidof com.appshield.sample || true)
+            echo "SAMPLE_PID=$SAMPLE_PID"
+            test -n "$SAMPLE_PID"
+            if adb logcat -d | grep -q "FATAL EXCEPTION"; then
+              adb logcat -d | tail -n 50
+              exit 1
+            fi
+
+            echo "=== 2. Install and launch AAB-derived NativeJniV021CI APKs ==="
+            java -jar "$BT_JAR" install-apks --apks="$VAL_ROOT/native_universal.apks"
+            adb logcat -c
+            NATIVE_LAUNCH=$(adb shell am start -W -n com.appshield.nativefixture/.MainActivity)
+            echo "$NATIVE_LAUNCH"
+            echo "$NATIVE_LAUNCH" | grep -q "Status: ok"
+            sleep 2
+            NATIVE_PID=$(adb shell pidof com.appshield.nativefixture || true)
+            echo "NATIVE_PID=$NATIVE_PID"
+            test -n "$NATIVE_PID"
+            NATIVE_LOG=$(adb logcat -d -s APPSHIELD_NAT:I AndroidRuntime:E)
+            echo "$NATIVE_LOG"
+            echo "$NATIVE_LOG" | grep -q "JNI_RESULT="
+            if echo "$NATIVE_LOG" | grep -q "FATAL EXCEPTION"; then
+              exit 1
+            fi
+
+            echo "=== 3. Verify fixture source-tree immutability ==="
+            git diff --exit-code tests/fixtures/
