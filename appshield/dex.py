@@ -13,6 +13,13 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from appshield.archive_safety import (
+    MAX_DEX_ENTRY_BYTES,
+    ArchiveLimitError,
+    read_zip_entry_bounded,
+    validate_zip_limits,
+)
+
 # DEX format constants
 DEX_MAGIC = b"dex\n"
 DEX_HEADER_SIZE = 112  # 0x70 bytes
@@ -578,6 +585,10 @@ def inspect_apk_dex(apk_path: Path) -> ApkDexSummary:
     errors: list[str] = []
 
     with zipfile.ZipFile(resolved_path, "r") as zf:
+        try:
+            validate_zip_limits(zf)
+        except ArchiveLimitError as e:
+            raise DexParseError(str(e)) from e
         namelist = zf.namelist()
         # Find all DEX entries (classes.dex, classes2.dex, etc.)
         dex_names = sorted(
@@ -592,10 +603,12 @@ def inspect_apk_dex(apk_path: Path) -> ApkDexSummary:
 
         for name in dex_names:
             try:
-                dex_bytes = zf.read(name)
+                dex_bytes = read_zip_entry_bounded(
+                    zf, name, max_bytes=MAX_DEX_ENTRY_BYTES
+                )
                 info = inspect_dex_bytes(dex_bytes, source_name=name)
                 dex_file_infos.append(info)
-            except (DexError, zipfile.BadZipFile, OSError) as e:
+            except (DexError, ArchiveLimitError, zipfile.BadZipFile, OSError) as e:
                 errors.append(f"Failed to inspect '{name}': {e}")
 
     # Aggregate classes and strings maintaining deterministic order
@@ -646,6 +659,10 @@ def inspect_apk_dex_raw_strings(apk_path: Path) -> list[bytes]:
     seen_raw: set[bytes] = set()
     unique_raw: list[bytes] = []
     with zipfile.ZipFile(resolved_path, "r") as zf:
+        try:
+            validate_zip_limits(zf)
+        except ArchiveLimitError as e:
+            raise DexParseError(str(e)) from e
         dex_names = sorted(
             [
                 n
@@ -659,7 +676,12 @@ def inspect_apk_dex_raw_strings(apk_path: Path) -> list[bytes]:
                 f"APK archive '{resolved_path.name}' contains no DEX files."
             )
         for name in dex_names:
-            dex_bytes = zf.read(name)
+            try:
+                dex_bytes = read_zip_entry_bounded(
+                    zf, name, max_bytes=MAX_DEX_ENTRY_BYTES
+                )
+            except ArchiveLimitError as e:
+                raise DexParseError(str(e)) from e
             header = parse_dex_header(dex_bytes)
             for item in extract_dex_raw_strings(dex_bytes, header):
                 if item not in seen_raw:
@@ -899,6 +921,10 @@ def inspect_apk_dex_vault_evidence(
     total_code_items = 0
 
     with zipfile.ZipFile(resolved_path, "r") as zf:
+        try:
+            validate_zip_limits(zf)
+        except ArchiveLimitError as e:
+            raise DexParseError(str(e)) from e
         dex_names = sorted(
             [
                 n
@@ -912,7 +938,12 @@ def inspect_apk_dex_vault_evidence(
                 f"APK archive '{resolved_path.name}' contains no DEX files."
             )
         for name in dex_names:
-            dex_bytes = zf.read(name)
+            try:
+                dex_bytes = read_zip_entry_bounded(
+                    zf, name, max_bytes=MAX_DEX_ENTRY_BYTES
+                )
+            except ArchiveLimitError as e:
+                raise DexParseError(str(e)) from e
             (
                 v_present,
                 m_cnt,
@@ -1241,13 +1272,23 @@ def extract_apk_native_method_details(apk_path: Path) -> list[DexNativeMethod]:
         raise DexParseError(f"APK file not found: '{resolved}'.")
     results: list[DexNativeMethod] = []
     with zipfile.ZipFile(resolved, "r") as zf:
+        try:
+            validate_zip_limits(zf)
+        except ArchiveLimitError as e:
+            raise DexParseError(str(e)) from e
         dex_names = sorted(
             n
             for n in zf.namelist()
             if re.fullmatch(r"(?:[^/]+/dex/)?classes\d*\.dex", n)
         )
         for dex_name in dex_names:
-            results.extend(extract_dex_native_method_details(zf.read(dex_name)))
+            try:
+                dex_bytes = read_zip_entry_bounded(
+                    zf, dex_name, max_bytes=MAX_DEX_ENTRY_BYTES
+                )
+            except ArchiveLimitError as e:
+                raise DexParseError(str(e)) from e
+            results.extend(extract_dex_native_method_details(dex_bytes))
     return results
 
 

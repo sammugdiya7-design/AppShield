@@ -307,9 +307,11 @@ def run_static_and_artifact_attack_suite(
         # Copy APK into disposable workspace; never mutate original
         apk_copy = work / "target.apk"
         shutil.copy2(resolved_apk, apk_copy)
+        from appshield.archive_safety import safe_extract_zip
+
         extract_dir = work / "unpacked"
         with zipfile.ZipFile(apk_copy, "r") as zf:
-            zf.extractall(extract_dir)
+            safe_extract_zip(zf, extract_dir)
             apk_entries = set(zf.namelist())
 
         # --- F2-STR-01: Independent DEX/APK string & secret extraction ---

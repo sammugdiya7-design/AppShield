@@ -13,6 +13,7 @@ import shutil
 import subprocess  # nosec B404
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from appshield.gradle import (
     check_gradle_cache_dependencies,
@@ -79,10 +80,14 @@ def parse_java_version(version_output: str) -> tuple[int | None, str]:
     return None, version_output.strip()
 
 
-def run_doctor_checks(project_dir: Path | None = None) -> list[ToolReport]:
+def run_doctor_checks(
+    project_dir: Path | None = None,
+    config: Any = None,
+) -> list[ToolReport]:
     """
     Inspect host system, Android SDK, and project environment for build prerequisites.
-    Clearly reports detected versions against selected target versions.
+    When `config` is supplied, adds configuration-aware checks (e.g., Build-Tools 35.0.0+
+    for 16 KB page-size alignment, bundletool/jarsigner for AAB, NDK/CMake for native).
     """
     reports: list[ToolReport] = []
 
@@ -640,6 +645,156 @@ def run_doctor_checks(project_dir: Path | None = None) -> list[ToolReport]:
                 validated_live=False,
             )
         )
+
+    # Configuration-aware prerequisite checks (System Q)
+    if config is not None:
+        nat_cfg = getattr(config, "native_protection", None)
+        ver_cfg = getattr(config, "verification", None)
+        ver_checks = set(getattr(ver_cfg, "checks", []) or [])
+        needs_16k_bt = bool(
+            (nat_cfg is not None and nat_cfg.enabled)
+            or "native_16k" in ver_checks
+            or "CHK-NAT-16K" in ver_checks
+        )
+        if needs_16k_bt:
+            bt_35_installed = False
+            bt_35_label: str | None = None
+            bt_35_path: Path | None = None
+            if (
+                android_sdk_dir is not None
+                and (android_sdk_dir / "build-tools").is_dir()
+            ):
+                bt_35_dirs = sorted(
+                    [
+                        d
+                        for d in (android_sdk_dir / "build-tools").iterdir()
+                        if d.is_dir()
+                    ],
+                    key=lambda d: d.name,
+                    reverse=True,
+                )
+                supported_35 = [
+                    btd
+                    for btd in bt_35_dirs
+                    if next(
+                        (int(x) for x in btd.name.split(".") if x.isdigit()),
+                        0,
+                    )
+                    >= 35
+                ]
+                if supported_35:
+                    bt_35_installed = True
+                    bt_35_path = supported_35[0]
+                    bt_35_label = (
+                        f"Installed ({', '.join(p.name for p in supported_35)})"
+                    )
+            reports.append(
+                ToolReport(
+                    name="Android SDK Build-Tools 35.0.0+ (16 KB zipalign)",
+                    is_available=bt_35_installed,
+                    version=bt_35_label,
+                    target_version="build-tools;35.0.0+ (zipalign -P 16)",
+                    required=False,
+                    remediation_hint=(
+                        "Install Build-Tools 35.0.0+ for 16 KB page-size APK zipalign (-P 16): "
+                        "sdkmanager 'build-tools;35.0.0'"
+                    )
+                    if not bt_35_installed
+                    else "",
+                    path=str(bt_35_path) if bt_35_path else None,
+                    validated_live=False,
+                )
+            )
+
+        android_cfg = getattr(config, "android", None)
+        if (
+            android_cfg is not None
+            and getattr(android_cfg, "artifact_format", "apk") == "aab"
+        ):
+            from appshield.bundletool import (
+                BUNDLETOOL_PINNED_VERSION,
+                bundletool_missing_remediation,
+                find_bundletool,
+            )
+            from appshield.signing import find_jarsigner
+
+            js_path = find_jarsigner()
+            signing_req = bool(
+                getattr(getattr(android_cfg, "signing", None), "enabled", False)
+            )
+            reports.append(
+                ToolReport(
+                    name="JDK jarsigner (AAB signing)",
+                    is_available=js_path is not None,
+                    version=str(js_path) if js_path else None,
+                    target_version="OpenJDK 17+ jarsigner",
+                    required=signing_req,
+                    remediation_hint=(
+                        "Ensure OpenJDK 17+ bin/jarsigner is on PATH or under JAVA_HOME."
+                        if js_path is None
+                        else ""
+                    ),
+                    path=str(js_path) if js_path else None,
+                    validated_live=False,
+                )
+            )
+            configured_bt = getattr(android_cfg, "bundletool_path", None)
+            bt_info = find_bundletool(configured_bt)
+            reports.append(
+                ToolReport(
+                    name="Android bundletool (AAB validation)",
+                    is_available=bt_info is not None,
+                    version=bt_info.version if bt_info else None,
+                    target_version=f"bundletool {BUNDLETOOL_PINNED_VERSION}",
+                    required=configured_bt is not None,
+                    remediation_hint=bundletool_missing_remediation()
+                    if bt_info is None
+                    else "",
+                    path=str(bt_info.path) if bt_info else None,
+                    validated_live=False,
+                )
+            )
+
+        if (
+            nat_cfg is not None
+            and nat_cfg.enabled
+            and nat_cfg.mode in ("compile", "protect")
+        ):
+            from appshield.native_toolchain import discover_native_toolchain
+
+            tc = discover_native_toolchain()
+            tool_map = tc.tool_map()
+            clang_info = tool_map.get("ndk_clang")
+            cmake_info = tool_map.get("cmake")
+            ndk_ready = bool(
+                tc.active_ndk is not None
+                and clang_info is not None
+                and clang_info.status == "FOUND"
+                and cmake_info is not None
+                and cmake_info.status == "FOUND"
+            )
+            ndk_rev = (
+                tc.active_ndk.source_properties_revision or tc.active_ndk.revision_dir
+                if tc.active_ndk is not None
+                else None
+            )
+            ndk_path = str(tc.active_ndk.path) if tc.active_ndk is not None else None
+            reports.append(
+                ToolReport(
+                    name="Android NDK & CMake (Native compile)",
+                    is_available=ndk_ready,
+                    version=f"NDK {ndk_rev}" if ndk_rev else None,
+                    target_version="Android NDK r26+ and CMake 3.22+",
+                    required=True,
+                    remediation_hint=(
+                        "Install Android NDK and CMake via Android SDK Manager (e.g., ndk;30.0.16248370 and cmake;3.22.1)."
+                        if not ndk_ready
+                        else ""
+                    ),
+                    path=ndk_path,
+                    validated_live=False,
+                )
+            )
 
     return reports
 

@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ "master", "main", "v0.2.0-dev" ]
+    branches: [ "master", "main", "v0.2.1-dev" ]
   pull_request:
-    branches: [ "master", "main", "v0.2.0-dev" ]
+    branches: [ "master", "main", "v0.2.1-dev" ]
 
 permissions:
   contents: read
@@ -74,5 +74,48 @@ jobs:
       - name: Run pytest with coverage
         run: pytest --cov=appshield --cov-report=term-missing
 
-      - name: Verify package build
-        run: python -m build
+      - name: Verify package build and clean runtime-only install
+        run: |
+          python -m build
+          python -m venv /tmp/clean_runtime_venv
+          /tmp/clean_runtime_venv/bin/pip install --no-deps dist/*.whl
+          /tmp/clean_runtime_venv/bin/pip install pyyaml
+          /tmp/clean_runtime_venv/bin/appshield --version
+          /tmp/clean_runtime_venv/bin/appshield info
+          /tmp/clean_runtime_venv/bin/python -c "import appshield, appshield.sandbox, appshield.cli, appshield.verify"
+
+  windows-test:
+    name: Windows Compatibility & Clean Install (3.12)
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run Python and JVM tests on Windows
+        run: pytest -q
+
+      - name: Verify Windows wheel build and clean runtime-only install
+        shell: pwsh
+        run: |
+          python -m build
+          python -m venv "$env:TEMP\clean_win_venv"
+          & "$env:TEMP\clean_win_venv\Scripts\pip.exe" install (Get-Item dist\*.whl).FullName
+          & "$env:TEMP\clean_win_venv\Scripts\appshield.exe" --version
+          & "$env:TEMP\clean_win_venv\Scripts\python.exe" -c "import appshield, appshield.sandbox, appshield.cli, appshield.verify"

@@ -4,7 +4,9 @@
 
 | Version | Status | Notes |
 |---|---|---|
-| `0.1.0` (Release Candidate) | Supported (Controlled Release) | Android Gradle `assembleRelease` pipeline; see documented limitations below |
+| `0.2.1` (RC) | Release Candidate (`v0.2.1-dev`) | Hardened key permissions, evidence trust semantics, bounded ZIP/DEX parsing, clean Python 3.10+ packaging |
+| `0.2.0` | Pre-release | Android APK & AAB (`bundletool 1.17.2`) protection; see documented limitations below |
+| `0.1.0` | Historical Release | Initial Android APK release |
 
 ---
 
@@ -30,3 +32,9 @@ When reporting a vulnerability, please include:
 - Client-side protections running on user-controlled devices can be bypassed by patching bytecode/native binaries, hooking runtime APIs, or replacing embedded verification keys.
 - **Known High-Severity Architectural Boundary (`FND-SYS-E-01`)**: Offline ECDSA P-256 license verification (`AppShieldLicenseVerifier`) embeds only the public verification key in the APK. As verified in [docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md](docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md), an attacker who unpacks an APK, replaces both the embedded public key and expected signing certificate, and re-signs with a forged license can bypass client-only checks. Mitigating this requires deploying an external trusted authorization service (modeled locally by `appshield/server_auth.py`) and live Google Play Integrity verification, which are **not deployed/integrated** in `0.1.0`.
 - **Known Medium-Severity Boundary (`FND-SYS-D-01`)**: System D's XOR-split HMAC shares inside `AppShieldRuntimeDefense.java` are obfuscated and recoverable from DEX bytecode.
+
+## Key Management & Evidence Trust Boundaries
+
+- **ECDSA P-256 Private Keys**: `appshield license keygen` stages keys in a restricted temporary directory and enforces `0600` permissions on POSIX and current-user-only ACLs (`icacls`) on Windows. Keep private keys offline, backed up in encrypted storage, and never inside project trees or `dist/`.
+- **Key Rotation & Trust Anchors**: To rotate a license or evidence signing key, generate a new ECDSA P-256 keypair, update the embedded public key (for licenses) or `--evidence-public-key` trust anchor (for verification), and re-issue signed artifacts.
+- **Evidence Integrity vs. Authenticity**: An unsigned `.evidence.json` sidecar (`UNVERIFIED_SIDECAR`) binds only SHA-256 integrity (`apk_sha256`). Only evidence signed with `--evidence-signing-key` / `appshield evidence sign` and verified with a separately trusted `--evidence-public-key` achieves `AUTHENTICATED` provenance. Authenticated evidence confirms build/verification provenance, not that an application is immune to reverse engineering.

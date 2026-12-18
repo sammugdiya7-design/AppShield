@@ -292,13 +292,54 @@ def compute_public_key_id(public_key_b64: str) -> str:
     return hashlib.sha256(der).hexdigest()[:16]
 
 
+def set_private_key_permissions(path: Path) -> None:
+    """Restrict private-key file permissions to the current user (0600 on POSIX, ACL on Windows)."""
+    if os.name == "nt":
+        icacls_bin = shutil.which("icacls")
+        if icacls_bin:
+            user = (
+                f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".strip(
+                    "\\"
+                )
+                or os.environ.get("USERNAME", "")
+            )
+            if user:
+                proc = subprocess.run(
+                    [
+                        icacls_bin,
+                        str(path),
+                        "/inheritance:r",
+                        "/grant:r",
+                        f"{user}:F",
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                if proc.returncode != 0:
+                    raise LicensingError(
+                        f"Failed to restrict Windows ACL on private key '{path}': {proc.stderr.strip() or proc.stdout.strip()}"
+                    )
+    else:
+        os.chmod(path, 0o600)
+
+
 def generate_ecdsa_keypair(
     private_key_out: Path,
     public_key_out: Path,
     *,
     overwrite: bool = False,
 ) -> tuple[Path, Path, str]:
-    """Generate an ECDSA P-256 (`secp256r1`) keypair offline via OpenJDK."""
+    """Generate an ECDSA P-256 (`secp256r1`) keypair offline via OpenJDK with restricted private-key permissions."""
+    if private_key_out.is_symlink():
+        raise LicensingError(
+            f"Refusing to write private key to symlink path: {private_key_out}"
+        )
+    if public_key_out.is_symlink():
+        raise LicensingError(
+            f"Refusing to write public key to symlink path: {public_key_out}"
+        )
     if not overwrite:
         if private_key_out.exists():
             raise LicensingError(f"Private key already exists: {private_key_out}")
@@ -308,24 +349,54 @@ def generate_ecdsa_keypair(
     private_key_out.parent.mkdir(parents=True, exist_ok=True)
     public_key_out.parent.mkdir(parents=True, exist_ok=True)
     java_bin, helper_dir = _ensure_crypto_helper_dir()
-    proc = subprocess.run(
-        [
-            java_bin,
-            "-cp",
-            str(helper_dir),
-            "AppShieldLicenseCrypto",
-            "keygen",
-            str(private_key_out),
-            str(public_key_out),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    if proc.returncode != 0:
-        raise LicensingError(f"Keygen failed: {proc.stderr.strip()}")
-    pub_b64 = normalize_public_key_b64(public_key_out.read_text(encoding="utf-8"))
+
+    with tempfile.TemporaryDirectory(prefix="appshield_keygen_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        if os.name != "nt":
+            os.chmod(tmp_path, 0o700)
+        tmp_priv = tmp_path / "private.pem"
+        tmp_pub = tmp_path / "public.pem"
+
+        proc = subprocess.run(
+            [
+                java_bin,
+                "-cp",
+                str(helper_dir),
+                "AppShieldLicenseCrypto",
+                "keygen",
+                str(tmp_priv),
+                str(tmp_pub),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            raise LicensingError(f"Keygen failed: {proc.stderr.strip()}")
+
+        priv_text = tmp_priv.read_text(encoding="utf-8")
+        pub_text = tmp_pub.read_text(encoding="utf-8")
+
+        if os.name != "nt":
+            flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if overwrite else os.O_EXCL)
+            fd = os.open(str(private_key_out), flags, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(priv_text)
+            os.chmod(private_key_out, 0o600)
+        else:
+            if not overwrite and private_key_out.exists():
+                raise LicensingError(f"Private key already exists: {private_key_out}")
+            private_key_out.write_text(priv_text, encoding="utf-8")
+            set_private_key_permissions(private_key_out)
+
+        if not overwrite and public_key_out.exists():
+            raise LicensingError(f"Public key already exists: {public_key_out}")
+        public_key_out.write_text(pub_text, encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(public_key_out, 0o644)
+
+    pub_b64 = normalize_public_key_b64(pub_text)
     key_id = compute_public_key_id(pub_b64)
     return private_key_out, public_key_out, key_id
 

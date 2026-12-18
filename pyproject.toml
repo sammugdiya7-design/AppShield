@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "appshield"
-version = "0.2.0"
+version = "0.2.1"
 description = "A simple, local, cross-platform application code-protection CLI"
 readme = "README.md"
 authors = [
@@ -39,6 +39,15 @@ appshield = ["java/**/*.java"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "unit: Pure Python unit tests requiring no external JDK/Gradle/Android SDK tools.",
+    "jvm: Integration tests requiring OpenJDK (java/javac).",
+    "android_build: Integration tests requiring Android SDK, Gradle, and cached AGP/R8.",
+    "android_runtime: End-to-end runtime tests requiring a booted Android emulator or device.",
+]
+
+[tool.coverage.report]
+fail_under = 80
 
 [tool.bandit]
 skips = ["B404", "B603"]

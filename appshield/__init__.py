@@ -86,7 +86,7 @@ from appshield.verify import (
     format_report_terminal,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 __author__ = "AppShield Developer"
 __license__ = "MIT"
 

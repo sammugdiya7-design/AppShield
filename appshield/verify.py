@@ -768,16 +768,30 @@ def evaluate_verification_policy(
             message="Verified Protected Release: YES (all mandatory checks passed).",
         )
 
+    evidence_prov = str(report.artifact.get("evidence_provenance", "IN_MEMORY"))
+    if evidence_prov == "UNVERIFIED_SIDECAR":
+        msg = (
+            "Advisory static verification checks PASSED using an UNVERIFIED_SIDECAR "
+            "evidence bundle (integrity-bound only; pass --evidence-public-key to authenticate)."
+        )
+    elif evidence_prov == "MISSING":
+        msg = (
+            "Advisory static verification checks PASSED, but artifact is UNVERIFIED RELEASE "
+            "(evidence bundle missing; pass --evidence and --evidence-public-key or run 'appshield protect')."
+        )
+    else:
+        msg = (
+            "Static verification checks PASSED, but artifact is UNVERIFIED RELEASE "
+            "(no attached Gradle build execution session; use 'appshield protect' for full build-to-APK verification)."
+        )
+
     return VerificationPolicyResult(
         command_exit_code=0,
         status_label="STATIC_PASSED",
         mandatory_checks_ok=True,
         missing_or_failed_mandatory=[],
         non_mandatory_failures=[],
-        message=(
-            "Static verification checks PASSED, but artifact is UNVERIFIED RELEASE "
-            "(no attached Gradle build execution session; use 'appshield protect' for full build-to-APK verification)."
-        ),
+        message=msg,
     )
 
 
@@ -3807,6 +3821,7 @@ class VerificationEngine:
         expected_package_name: str | None = None,
         licensing_runtime_executed: bool = False,
         protected_target_hashes: list[str] | None = None,
+        evidence_provenance: str = "IN_MEMORY",
     ) -> VerificationReport:
         """
         Execute configured empirical verification checks and generate a structured audit report.
@@ -4389,9 +4404,11 @@ class VerificationEngine:
         no_failures = summary_counts["failed"] == 0
         no_inconclusive = summary_counts["inconclusive"] == 0
 
+        evidence_authenticated = evidence_provenance in ("IN_MEMORY", "AUTHENTICATED")
         is_verified_protected = bool(
             verification_enabled
             and is_real_build
+            and evidence_authenticated
             and no_failures
             and no_inconclusive
             and mandatory_all_pass
@@ -4418,6 +4435,7 @@ class VerificationEngine:
             "sha256": apk_sha256,
             "size_bytes": apk_size,
             "is_real_build": is_real_build,
+            "evidence_provenance": evidence_provenance,
             "signature_type": sig_type,
             "signing_required": sig_required,
             "verification_enabled": verification_enabled,
@@ -4476,6 +4494,7 @@ def format_report_terminal(report: VerificationReport) -> str:
         f"Size       : {report.artifact.get('size_bytes', 0):,} bytes",
         f"Sign Type  : {report.artifact.get('signature_type', 'unsigned')}",
         f"Real Build : {'Yes' if report.artifact.get('is_real_build') else 'No (Simulated / Test Fixture)'}",
+        f"Evidence   : {report.artifact.get('evidence_provenance', 'IN_MEMORY')}",
         "-" * 68,
         "Objective Verification Checks (No composite scores):",
     ]
@@ -4529,6 +4548,7 @@ def format_report_markdown(report: VerificationReport) -> str:
         f"- **File Size**: `{report.artifact.get('size_bytes', 0):,} bytes`",
         f"- **Signature**: `{report.artifact.get('signature_type')}`",
         f"- **Real Build**: `{'Yes' if report.artifact.get('is_real_build') else 'No (Simulated / Fixture)'}`",
+        f"- **Evidence Provenance**: `{report.artifact.get('evidence_provenance', 'IN_MEMORY')}`",
         f"- **Verification Status**: `{report.verification_status}`",
         f"- **Build Succeeded**: `{'Yes' if report.build_succeeded else 'No'}`",
         f"- **Symbol Verified (R8)**: `{'Yes' if report.is_symbol_verified else 'No'}`",

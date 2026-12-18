@@ -21,15 +21,24 @@ It is built for Android developers and security engineers who want verifiable R8
 
 ## Installation
 
-AppShield `0.2.0` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17 (`JAVA_HOME`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`), Gradle `8.2+`, and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
+AppShield `0.2.1` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17 (`JAVA_HOME`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+`, and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
 
-Install from the [v0.2.0 GitHub Pre-release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) wheel (the previous [v0.1.0 release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0) remains available; PyPI is not published yet):
+Install from the release wheel (`v0.2.1` release candidate, or published [v0.2.0 GitHub Pre-release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) / [v0.1.0 release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0); PyPI is not published yet):
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install appshield-0.2.0-py3-none-any.whl
+pip install appshield-0.2.1-py3-none-any.whl
 ```
+
+To check offline Gradle/ASM/bundletool caches or bootstrap them with explicit network authorization and checksum verification:
+
+```bash
+python scripts/bootstrap_deps.py --check
+python scripts/bootstrap_deps.py --authorize-network
+```
+
+Run `appshield doctor -c appshield.yaml` for configuration-aware prerequisite diagnostics.
 
 Or install from a local clone:
 
@@ -114,18 +123,22 @@ See [docs/EXAMPLES.md](docs/EXAMPLES.md) for a full configuration including nati
 `appshield protect` writes the signed APK or AAB, `audit_report.json`, `audit_report.md`, and `<artifact_stem>.evidence.json` to `--output-dir` while keeping `mapping.txt` and unstripped native symbols in their separate output paths. You can re-verify an APK or AAB outside the build session:
 
 ```bash
+appshield protect -c appshield.yaml --evidence-signing-key keys/evidence_private.pem --output-dir dist/protected
+
 appshield verify dist/protected/sample_app-release-protected.apk \
   -c appshield.yaml \
   -m mapping.txt \
-  --evidence dist/protected/sample_app-release-protected.evidence.json
+  --evidence dist/protected/sample_app-release-protected.evidence.json \
+  --evidence-public-key keys/evidence_public.pem
 
 appshield verify dist/protected/sample_app-release-protected.aab \
   -c appshield.yaml \
   -m mapping.txt \
-  --evidence dist/protected/sample_app-release-protected.evidence.json
+  --evidence dist/protected/sample_app-release-protected.evidence.json \
+  --evidence-public-key keys/evidence_public.pem
 ```
 
-An unsigned `.evidence.json` sidecar provides integrity binding (`apk_sha256`) to the exact artifact, not cryptographic authenticity, and is reported as `UNVERIFIED_SIDECAR` (an attacker who alters both the artifact and sidecar can recompute the hash). To verify authenticity, sign the evidence bundle and pass a separately trusted ECDSA P-256 public key via `--evidence-public-key`. Checks that require build-session-only secrets (such as the ephemeral runtime HMAC key) are reported honestly as missing rather than faked.
+An unsigned `.evidence.json` sidecar provides integrity binding (`apk_sha256`) to the exact artifact, not cryptographic authenticity, and is reported as `UNVERIFIED_SIDECAR` (advisory `STATIC_PASSED` exit code `0`, never `Verified Protected Release: YES`). To verify authenticity, sign the evidence bundle (`--evidence-signing-key` on `protect`, or `appshield evidence sign`) and pass a separately trusted ECDSA P-256 public key via `--evidence-public-key`. Checks that require build-session-only secrets (such as the ephemeral runtime HMAC key) are reported honestly as missing rather than faked.
 
 ## Compatibility
 

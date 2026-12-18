@@ -37,11 +37,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-if sys.version_info >= (3, 11):
-    from typing import Self
-else:
-    from typing_extensions import Self  # pragma: no cover
-
 from appshield.config import (
     DEFAULT_IMMUTABILITY_EXCLUDE_PATTERNS,
     DEFAULT_STAGING_EXCLUDE_PATTERNS,
@@ -530,7 +525,7 @@ class SandboxManager:
         self.is_staged = False
         self._cleaned_up = True
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> SandboxManager:  # noqa: PYI034 - avoid typing_extensions on Python 3.10
         self.stage()
         return self
 

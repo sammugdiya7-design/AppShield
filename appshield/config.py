@@ -1423,6 +1423,20 @@ class AppShieldConfig:
         }
 
 
+def _require_bool(
+    mapping: dict[str, Any], key: str, default: bool, *, field_path: str
+) -> bool:
+    """Strictly extract a boolean field without coercing strings or integers."""
+    if key not in mapping or mapping[key] is None:
+        return default
+    val = mapping[key]
+    if not isinstance(val, bool):
+        raise ConfigValidationError(
+            f"Field '{field_path}' must be a boolean (true/false), got {type(val).__name__}: {val!r}."
+        )
+    return val
+
+
 def load_config_file(config_path: Path | str) -> dict[str, Any]:
     """
     Read raw data from a YAML or JSON file.
@@ -1531,7 +1545,12 @@ def validate_and_parse_config(
         if not Path(raw_project_dir).is_absolute()
         else Path(raw_project_dir).resolve()
     )
-    verify_immutability = bool(raw_input.get("verify_source_immutability", True))
+    verify_immutability = _require_bool(
+        raw_input,
+        "verify_source_immutability",
+        True,
+        field_path="input.verify_source_immutability",
+    )
 
     raw_excludes = raw_input.get("exclude_patterns")
     if raw_excludes is not None:
@@ -1578,7 +1597,12 @@ def validate_and_parse_config(
         if not Path(raw_output_dir).is_absolute()
         else Path(raw_output_dir).resolve()
     )
-    overwrite_existing = bool(raw_output.get("overwrite_existing", False))
+    overwrite_existing = _require_bool(
+        raw_output,
+        "overwrite_existing",
+        False,
+        field_path="output.overwrite_existing",
+    )
 
     output_config = OutputConfig(
         dir=output_dir_path,
@@ -1615,10 +1639,18 @@ def validate_and_parse_config(
             )
 
         build_variant = raw_android.get("build_variant", "release")
+        if not isinstance(build_variant, str) or not build_variant.strip():
+            raise ConfigValidationError(
+                "'android.build_variant' must be a non-empty string."
+            )
         default_task = (
             "bundleRelease" if artifact_format == "aab" else "assembleRelease"
         )
         gradle_task = raw_android.get("gradle_task", default_task)
+        if not isinstance(gradle_task, str) or not gradle_task.strip():
+            raise ConfigValidationError(
+                "'android.gradle_task' must be a non-empty string."
+            )
         validate_android_release_task(
             gradle_task, build_variant, artifact_format=artifact_format
         )
@@ -1654,11 +1686,25 @@ def validate_and_parse_config(
         if not isinstance(raw_signing, dict):
             raise ConfigValidationError("'android.signing' must be a dictionary.")
 
-        signing_enabled = bool(raw_signing.get("enabled", False))
-        is_production = bool(raw_signing.get("is_production", False))
+        signing_enabled = _require_bool(
+            raw_signing,
+            "enabled",
+            False,
+            field_path="android.signing.enabled",
+        )
+        is_production = _require_bool(
+            raw_signing,
+            "is_production",
+            False,
+            field_path="android.signing.is_production",
+        )
         keystore_path = None
-        if raw_signing.get("keystore_path"):
+        if raw_signing.get("keystore_path") is not None:
             ks = raw_signing["keystore_path"]
+            if not isinstance(ks, str) or not ks.strip():
+                raise ConfigValidationError(
+                    "'android.signing.keystore_path' must be a non-empty string path."
+                )
             keystore_path = (
                 (base_dir / ks).resolve()
                 if not Path(ks).is_absolute()
@@ -1666,6 +1712,8 @@ def validate_and_parse_config(
             )
 
         key_alias = raw_signing.get("key_alias")
+        if key_alias is not None and not isinstance(key_alias, str):
+            raise ConfigValidationError("'android.signing.key_alias' must be a string.")
         ks_pass_env = raw_signing.get("keystore_password_env")
         key_pass_env = raw_signing.get("key_password_env")
 
@@ -1708,7 +1756,12 @@ def validate_and_parse_config(
             play_app_signing_cert_sha256=play_cert_sha256,
         )
 
-        android_offline = bool(raw_android.get("offline", True))
+        android_offline = _require_bool(
+            raw_android,
+            "offline",
+            True,
+            field_path="android.offline",
+        )
 
         android_config = AndroidConfig(
             project_type=project_type,

@@ -2,6 +2,28 @@
 
 All notable changes to AppShield are documented in this file.
 
+## [0.2.1] — Comprehensive Security, Packaging & Reliability Remediation (`v0.2.1-dev`)
+
+> **Status**: Release candidate on `v0.2.1-dev` (unreleased locally).
+
+### Fixed & Added
+- **System O (Key Management & Evidence Trust)**:
+  - Hardened `generate_ecdsa_keypair` (`appshield/licensing.py`) with symlink rejection, `0o700` temp staging, `0o600` POSIX permissions, and Windows `icacls` current-user-only ACLs (`set_private_key_permissions`).
+  - Added `appshield evidence sign` and `appshield evidence verify` CLI commands plus `--evidence-signing-key` on `appshield protect`.
+  - Fixed `cmd_verify` and `VerificationEngine.run_all_checks` (`appshield/verify.py`) so `UNVERIFIED_SIDECAR` and `MISSING` evidence never produce `is_verified_protected = True` or `"Verified Protected Release: YES"`, while preserving advisory `STATIC_PASSED` (exit code `0`) when static checks pass.
+- **System P (Configuration & Input Reliability)**:
+  - Fixed Boolean parsing in `appshield/config.py` (`_require_bool`) so non-boolean strings/integers (`"false"`, `1`, etc.) raise `ConfigValidationError` with exact field names instead of silently coercing via `bool(...)`.
+  - Enforced strict nested schema validation and overwrite/symlink protection in `appshield/evidence_bundle.py`.
+  - Added `appshield/archive_safety.py` (`validate_zip_limits`, `read_zip_entry_bounded`, `safe_extract_zip`) and integrated bounded reads across `dex.py`, `aab.py`, and `attack_lab.py`.
+- **System Q (Packaging & Dependency Reliability)**:
+  - Removed the undeclared `typing_extensions` import on Python 3.10 from `appshield/sandbox.py`, keeping `pyyaml>=6.0` as the sole runtime dependency.
+  - Added configuration-aware prerequisite checks to `appshield/doctor.py` (`Build-Tools 35.0.0+` for 16 KB `zipalign -P 16`, AAB `jarsigner`/`bundletool`, NDK/CMake for native compile) and `appshield doctor -c`.
+  - Added `scripts/bootstrap_deps.py` (`--check` offline inspection and `--authorize-network` checksum-verified download).
+- **System R & S (Testing, CI & Documentation)**:
+  - Added pytest tier markers (`unit`, `jvm`, `android_build`, `android_runtime`) and `fail_under = 80` coverage threshold in `pyproject.toml`.
+  - Updated `.github/workflows/ci.yml` with clean runtime-only wheel install checks and Windows (`windows-latest`) CI coverage.
+  - Added [docs/ARCHITECTURAL_IMPROVEMENT_PLAN.md](docs/ARCHITECTURAL_IMPROVEMENT_PLAN.md) and reconciled `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, and `docs/EXAMPLES.md`.
+
 ## [0.2.0] — Android App Bundle (AAB) & Compatibility Expansion (v0.2.0-dev)
 
 > **Status**: Development candidate on `v0.2.0-dev` (unreleased).

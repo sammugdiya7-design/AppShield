@@ -1921,7 +1921,11 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         ev_dest = (
                             config.output.dir / f"{exported_path.stem}.evidence.json"
                         )
-                        export_portable_evidence_bundle(ev_bundle, ev_dest)
+                        export_portable_evidence_bundle(
+                            ev_bundle,
+                            ev_dest,
+                            allow_overwrite=config.output.overwrite_existing,
+                        )
                         logs.append(
                             f"Exported portable verification evidence bundle: '{ev_dest}'"
                         )

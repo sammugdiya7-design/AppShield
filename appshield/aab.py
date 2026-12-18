@@ -18,6 +18,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from appshield.archive_safety import (
+    MAX_DEX_ENTRY_BYTES,
+    ArchiveLimitError,
+    read_zip_entry_bounded,
+    validate_zip_limits,
+)
 from appshield.dex import (
     ApkDexSummary,
     DexError,
@@ -77,6 +83,10 @@ def inspect_aab(aab_path: Path) -> AabInspectSummary:
         raise AabError(f"Corrupted AAB archive '{resolved}': {exc}") from exc
 
     with zf_ctx as zf:
+        try:
+            validate_zip_limits(zf)
+        except ArchiveLimitError as exc:
+            raise AabError(str(exc)) from exc
         names = sorted(zf.namelist())
         name_set = set(names)
         has_bundle_config = "BundleConfig.pb" in name_set
@@ -184,6 +194,10 @@ def inspect_aab_dex(aab_path: Path) -> ApkDexSummary:
     descriptors_by_dex: dict[str, list[str]] = {}
 
     with zf_ctx as zf:
+        try:
+            validate_zip_limits(zf)
+        except ArchiveLimitError as exc:
+            raise DexError(str(exc)) from exc
         dex_entries = sorted(
             n
             for n in zf.namelist()
@@ -198,7 +212,10 @@ def inspect_aab_dex(aab_path: Path) -> ApkDexSummary:
             )
 
         for entry in dex_entries:
-            raw = zf.read(entry)
+            try:
+                raw = read_zip_entry_bounded(zf, entry, max_bytes=MAX_DEX_ENTRY_BYTES)
+            except ArchiveLimitError as exc:
+                raise DexError(str(exc)) from exc
             info = inspect_dex_bytes(raw, source_name=entry)
             dex_infos.append(info)
             all_classes.update(info.class_descriptors)
@@ -220,6 +237,10 @@ def inspect_aab_dex_raw_strings(aab_path: Path) -> list[bytes]:
     """Return all raw MUTF-8 DEX string bytes across all AAB modules."""
     raw_all: list[bytes] = []
     with zipfile.ZipFile(aab_path.resolve(), "r") as zf:
+        try:
+            validate_zip_limits(zf)
+        except ArchiveLimitError as exc:
+            raise DexError(str(exc)) from exc
         dex_entries = sorted(
             n
             for n in zf.namelist()
@@ -229,7 +250,10 @@ def inspect_aab_dex_raw_strings(aab_path: Path) -> list[bytes]:
             and n.endswith(".dex")
         )
         for entry in dex_entries:
-            data = zf.read(entry)
+            try:
+                data = read_zip_entry_bounded(zf, entry, max_bytes=MAX_DEX_ENTRY_BYTES)
+            except ArchiveLimitError as exc:
+                raise DexError(str(exc)) from exc
             header = parse_dex_header(data)
             raw_all.extend(extract_dex_raw_strings(data, header))
     return raw_all
@@ -251,6 +275,10 @@ def inspect_aab_dex_vault_evidence(
     total_code_items = 0
 
     with zipfile.ZipFile(aab_path.resolve(), "r") as zf:
+        try:
+            validate_zip_limits(zf)
+        except ArchiveLimitError as exc:
+            raise DexError(str(exc)) from exc
         dex_entries = sorted(
             n
             for n in zf.namelist()
@@ -260,7 +288,10 @@ def inspect_aab_dex_vault_evidence(
             and n.endswith(".dex")
         )
         for entry in dex_entries:
-            data = zf.read(entry)
+            try:
+                data = read_zip_entry_bounded(zf, entry, max_bytes=MAX_DEX_ENTRY_BYTES)
+            except ArchiveLimitError as exc:
+                raise DexError(str(exc)) from exc
             (
                 v_present,
                 m_cnt,

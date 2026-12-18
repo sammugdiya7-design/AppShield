@@ -70,6 +70,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to Android project to inspect for gradlew wrapper.",
     )
+    doctor_parser.add_argument(
+        "-c",
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional configuration file for configuration-aware prerequisite checks.",
+    )
 
     # 3. protect
     protect_parser = subparsers.add_parser(
@@ -149,6 +156,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Optional path to standalone bundletool-all-<ver>.jar for AAB validation/APKS generation.",
+    )
+    protect_parser.add_argument(
+        "--evidence-signing-key",
+        type=Path,
+        default=None,
+        help="Optional ECDSA P-256 private key file to cryptographically sign the exported .evidence.json bundle.",
     )
 
     # 4. verify
@@ -235,6 +248,31 @@ def build_parser() -> argparse.ArgumentParser:
     lic_ver.add_argument("--package-name", type=str, default=None)
     lic_ver.add_argument("--cert-sha256", type=str, default=None)
 
+    # 6. evidence (System O portable verification evidence signing & inspection)
+    ev_parser = subparsers.add_parser(
+        "evidence",
+        help="Sign or verify portable .evidence.json verification bundles.",
+    )
+    ev_sub = ev_parser.add_subparsers(
+        dest="evidence_command", help="Evidence bundle actions"
+    )
+
+    ev_sign = ev_sub.add_parser(
+        "sign",
+        help="Sign a portable .evidence.json bundle with an ECDSA P-256 private key.",
+    )
+    ev_sign.add_argument("--evidence", type=Path, required=True)
+    ev_sign.add_argument("--private-key", type=Path, required=True)
+    ev_sign.add_argument("--out", type=Path, default=None)
+    ev_sign.add_argument("--overwrite", action="store_true", default=False)
+
+    ev_ver = ev_sub.add_parser(
+        "verify", help="Verify a portable .evidence.json bundle against an artifact."
+    )
+    ev_ver.add_argument("--evidence", type=Path, required=True)
+    ev_ver.add_argument("--artifact", type=Path, required=True)
+    ev_ver.add_argument("--public-key", type=Path, default=None)
+
     return parser
 
 
@@ -272,11 +310,11 @@ def cmd_info() -> int:
     return 0
 
 
-def cmd_doctor(project_dir: Path | None = None) -> int:
+def cmd_doctor(project_dir: Path | None = None, config: Any = None) -> int:
     """Handle `appshield doctor` command."""
     print("AppShield Doctor: Checking local toolchain prerequisites...")
     print("-----------------------------------------------------------------")
-    reports = run_doctor_checks(project_dir)
+    reports = run_doctor_checks(project_dir, config=config)
 
     all_required_ok = True
     for item in reports:
@@ -384,6 +422,7 @@ def cmd_protect(
     profile: str | None = None,
     artifact_format: str | None = None,
     bundletool_path: Path | None = None,
+    evidence_signing_key: Path | None = None,
 ) -> int:
     """Handle `appshield protect` command."""
     print("AppShield Protect: Validating configuration and prerequisites...")
@@ -520,8 +559,26 @@ def cmd_protect(
         print(f"Overwrite Protection Error: {e}", file=sys.stderr)
         return 1
 
+    ev_signing_priv_b64: str | None = None
+    if evidence_signing_key is not None:
+        from appshield.licensing import LicensingError, normalize_private_key_b64
+
+        if not evidence_signing_key.is_file():
+            print(
+                f"Evidence Signing Key Error: Private key not found: '{evidence_signing_key}'",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            ev_signing_priv_b64 = normalize_private_key_b64(
+                evidence_signing_key.read_text(encoding="utf-8")
+            )
+        except (OSError, LicensingError) as exc:
+            print(f"Evidence Signing Key Error: {exc}", file=sys.stderr)
+            return 1
+
     # Check prerequisites via doctor checks
-    doctor_res = cmd_doctor(config.input.project_dir)
+    doctor_res = cmd_doctor(config.input.project_dir, config=config)
     print("-----------------------------------------------------------------")
     if doctor_res != 0:
         print(
@@ -626,6 +683,34 @@ def cmd_protect(
         )
     if result.audit_report_path:
         print(f"Audit Report: '{result.audit_report_path}'")
+    if ev_signing_priv_b64 is not None:
+        ev_sidecar = (
+            result.protected_artifact_path.parent
+            / f"{result.protected_artifact_path.stem}.evidence.json"
+        )
+        if ev_sidecar.is_file():
+            from appshield.evidence_bundle import (
+                EvidenceBundleError,
+                export_portable_evidence_bundle,
+                sign_portable_evidence_bundle,
+            )
+            from appshield.licensing import LicensingError, strict_json_loads
+
+            try:
+                raw_bundle = strict_json_loads(ev_sidecar.read_text(encoding="utf-8"))
+                signed_bundle = sign_portable_evidence_bundle(
+                    raw_bundle, ev_signing_priv_b64
+                )
+                export_portable_evidence_bundle(
+                    signed_bundle, ev_sidecar, allow_overwrite=True
+                )
+                print(f"Signed Evidence Bundle: '{ev_sidecar}'")
+            except (OSError, LicensingError, EvidenceBundleError) as exc:
+                print(
+                    f"Evidence Signing Error: Failed to sign '{ev_sidecar}': {exc}",
+                    file=sys.stderr,
+                )
+                return 1
     return 0
 
 
@@ -798,6 +883,17 @@ def cmd_verify(
                 _json.dumps(raw_nat_manifest)
             )
 
+    ev_is_real_build = (
+        bool(evidence_data.get("is_real_build", False))
+        if evidence_data is not None
+        else False
+    )
+    ev_provenance = (
+        str(evidence_data.get("_evidence_provenance", "UNVERIFIED_SIDECAR"))
+        if evidence_data is not None
+        else "MISSING"
+    )
+
     engine = VerificationEngine(project_name=project_name)
     try:
         report = engine.run_all_checks(
@@ -805,7 +901,8 @@ def cmd_verify(
             mapping_file=resolved_mapping,
             signing_config=signing_config,
             build_result=None,
-            is_real_build=True,
+            is_real_build=ev_is_real_build,
+            evidence_provenance=ev_provenance,
             expected_fixture_classes=ev_expected_classes,
             expected_entry_points=ev_expected_entries,
             build_id=ev_build_id,
@@ -956,6 +1053,92 @@ def cmd_license(parsed_args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_evidence(parsed_args: argparse.Namespace) -> int:
+    """Handle `appshield evidence` subcommands offline."""
+    from appshield.evidence_bundle import (
+        EvidenceBundleError,
+        export_portable_evidence_bundle,
+        load_and_validate_evidence_bundle,
+        sign_portable_evidence_bundle,
+    )
+    from appshield.licensing import (
+        LicensingError,
+        normalize_private_key_b64,
+        strict_json_loads,
+    )
+
+    sub = getattr(parsed_args, "evidence_command", None)
+    if not sub:
+        print("Usage: appshield evidence {sign,verify}", file=sys.stderr)
+        return 2
+    try:
+        if sub == "sign":
+            if not parsed_args.evidence.is_file():
+                print(
+                    f"Evidence Bundle Error: File not found: '{parsed_args.evidence}'",
+                    file=sys.stderr,
+                )
+                return 1
+            if not parsed_args.private_key.is_file():
+                print(
+                    f"Evidence Signing Error: Private key not found: '{parsed_args.private_key}'",
+                    file=sys.stderr,
+                )
+                return 1
+            dest = (
+                parsed_args.out if parsed_args.out is not None else parsed_args.evidence
+            )
+            if dest.exists() and not parsed_args.overwrite:
+                print(
+                    f"Overwrite Protection Error: '{dest}' exists (pass --overwrite).",
+                    file=sys.stderr,
+                )
+                return 1
+            raw_bundle = strict_json_loads(
+                parsed_args.evidence.read_text(encoding="utf-8")
+            )
+            priv_b64 = normalize_private_key_b64(
+                parsed_args.private_key.read_text(encoding="utf-8")
+            )
+            signed = sign_portable_evidence_bundle(raw_bundle, priv_b64)
+            export_portable_evidence_bundle(
+                signed, dest, allow_overwrite=parsed_args.overwrite
+            )
+            print(f"Signed portable evidence bundle written to: '{dest}'")
+            return 0
+        if sub == "verify":
+            if not parsed_args.artifact.is_file():
+                print(
+                    f"Evidence Bundle Error: Artifact not found: '{parsed_args.artifact}'",
+                    file=sys.stderr,
+                )
+                return 1
+            pub_b64: str | None = None
+            if parsed_args.public_key is not None:
+                if not parsed_args.public_key.is_file():
+                    print(
+                        f"Evidence Bundle Error: Public key not found: '{parsed_args.public_key}'",
+                        file=sys.stderr,
+                    )
+                    return 1
+                pub_b64 = parsed_args.public_key.read_text(encoding="utf-8")
+            bundle = load_and_validate_evidence_bundle(
+                parsed_args.evidence,
+                parsed_args.artifact,
+                public_key_b64=pub_b64,
+            )
+            prov = bundle.get("_evidence_provenance", "UNVERIFIED_SIDECAR")
+            print(
+                f"Evidence Bundle Verified: '{parsed_args.evidence}' "
+                f"(artifact SHA-256 matched; provenance={prov})"
+            )
+            return 0
+    except (EvidenceBundleError, LicensingError, OSError) as exc:
+        print(f"Evidence Error: {exc}", file=sys.stderr)
+        return 1
+    return 2
+
+
 def main(args: list[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = build_parser()
@@ -968,7 +1151,17 @@ def main(args: list[str] | None = None) -> int:
     if parsed_args.command == "info":
         return cmd_info()
     elif parsed_args.command == "doctor":
-        return cmd_doctor(parsed_args.project_dir)
+        doc_cfg = None
+        doc_proj = parsed_args.project_dir
+        if parsed_args.config is not None:
+            try:
+                doc_cfg = load_config(parsed_args.config)
+                if doc_proj is None:
+                    doc_proj = doc_cfg.input.project_dir
+            except ConfigError as exc:
+                print(f"Configuration Error: {exc}", file=sys.stderr)
+                return 1
+        return cmd_doctor(doc_proj, config=doc_cfg)
     elif parsed_args.command == "protect":
         return cmd_protect(
             config_path=parsed_args.config,
@@ -983,6 +1176,7 @@ def main(args: list[str] | None = None) -> int:
             profile=parsed_args.profile,
             artifact_format=parsed_args.artifact_format,
             bundletool_path=parsed_args.bundletool,
+            evidence_signing_key=parsed_args.evidence_signing_key,
         )
     elif parsed_args.command == "verify":
         return cmd_verify(
@@ -996,6 +1190,8 @@ def main(args: list[str] | None = None) -> int:
         )
     elif parsed_args.command == "license":
         return cmd_license(parsed_args)
+    elif parsed_args.command == "evidence":
+        return cmd_evidence(parsed_args)
 
     return 0
 
