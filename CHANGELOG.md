@@ -2,6 +2,21 @@
 
 All notable changes to AppShield are documented in this file.
 
+## [0.4.0] — Framework Compatibility Expansion (`v0.4.0-dev`)
+
+> **Status**: Local release candidate on `v0.4.0-dev` (not yet published; live Flutter/React Native Gradle & emulator runs blocked offline without network dependency acquisition).
+
+### Added & Changed
+- **Systems Z & AA (Flutter & React Native Android Integration)**:
+  - Added `appshield/framework_discovery.py` (`discover_framework_project`, `build_framework_capability_matrix`) to detect Flutter (`pubspec.yaml` + `android/` Flutter Gradle integration) and React Native (`package.json` + `android/` React Native Gradle integration) projects and emit explicit capability matrices separating Android host protection from Dart/JS/Hermes application logic.
+  - Added `appshield/adapters/flutter.py` (`FlutterAndroidAdapter`) and `appshield/adapters/react_native.py` (`ReactNativeAndroidAdapter`) to stage full framework trees, preserve lockfiles/assets/plugins/autolinking, delegate Android host protection to `AndroidPipelineAdapter`, and verify original source-tree immutability.
+- **System AB (Multi-Module & Dynamic Features)**:
+  - Updated `appshield/data_protection.py` so centralized root AGP projects with a single `:app` module and `com.android.dynamic-feature` module(s) no longer raise false `DUPLICATE_VAULT_RISK` diagnostics while still reporting dynamic-feature DEX as outside base-app Vault scope.
+- **Systems AC, AD & AE (Toolchain Compatibility, Doctor, Reporting & CI)**:
+  - Added `evaluate_toolchain_compatibility` and `get_framework_toolchain_reports` in `appshield/doctor.py`, and wired framework detection + setup guidance into `appshield doctor --project-dir` and `appshield protect`.
+  - Updated `appshield/verify_formatters.py` to render framework scope boundaries in terminal and Markdown verification reports.
+  - Added `tests/test_v040_framework_compatibility.py` and `.github/workflows/framework-integration.yml` (local CI definition; not yet remotely executed).
+
 ## [0.3.0] — Production Readiness & Architecture (`v0.3.0-dev`)
 
 > **Status**: Release candidate on `v0.3.0-dev` (unreleased locally).
