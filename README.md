@@ -151,7 +151,7 @@ An unsigned `.evidence.json` sidecar provides integrity binding (`apk_sha256`) t
 - **Framework scope**: Android wrapper projects (such as Flutter Android wrappers) can expose prebuilt `.so` binaries (`libapp.so`, `libflutter.so`) to System C ELF checks, but Dart/JS application code is not protected by R8 or the String Vault; Flutter's `includeBuild` + AGP `9.0.1` wrapper layout and React Native CLI were not built end-to-end.
 - **Migrating from v0.1.0**: Existing APK `appshield.yaml` configs work unchanged (`artifact_format: apk` is the default). To produce a protected `.aab`, pass `--format aab` (or set `android.artifact_format: aab` and `android.gradle_task: bundleRelease`).
 - **Module exclusions**: `exclude_modules` and `exclude_packages` keep third-party and excluded modules out of transform scope.
-- **Unsupported**: `debug` builds, standalone precompiled APKs without Gradle source context, and iOS (`FR-030`) / Windows (`FR-031`) targets (deferred).
+- **Unsupported**: `debug` builds, standalone precompiled APKs without Gradle source context, and iOS (`FR-030`) / Windows (`FR-031`) application protection targets (deferred; running the AppShield CLI on Windows hosts is supported for protecting Android projects, not Windows PE/.NET targets).
 
 ## Limitations
 
@@ -159,8 +159,8 @@ Client-side protections running on user-controlled devices raise the reverse-eng
 
 - **Public-key replacement (`FND-SYS-E-01`, high)**: In client-only offline builds, an attacker can unpack the APK, replace the embedded ECDSA public key and expected signing certificate, re-sign the APK, and forge a matching license. Closing this requires deploying an external trusted authorization server and platform attestation.
 - **Client-side key shares (`FND-SYS-D-01`, medium)**: XOR-split HMAC and asset-vault shares embedded in DEX bytecode are obfuscated consistency checks, not hardware secrets.
-- **Server authorization & Play Integrity**: `appshield/server_auth.py` is a locally testable reference service, not a hosted production backend, and live Google Play Integrity API verification requires external Play Console + Google Cloud credentials.
-- **Unverified environments**: Physical ARM64 hardware runtime, genuine 16 KB (`ps16k`) Android kernel runtime, live Frida instrumentation resistance, and numeric constant / TEE Keystore vaulting (`FR-022`) remain pending.
+- **Server authorization & Play Integrity**: `appshield/server_auth.py` is a locally testable reference service, not a hosted production backend; hosted production authorization and live Google Play Integrity API verification remain unvalidated without external Play Console + Google Cloud credentials.
+- **Unverified environments & deferred key hardware**: Physical ARM64 hardware runtime, genuine 16 KB (`ps16k`) Android kernel runtime, live Frida instrumentation resistance, numeric constant obfuscation, and hardware-backed key management (`FR-022`) remain deferred.
 
 ## Documentation
 

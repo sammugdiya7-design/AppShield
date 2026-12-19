@@ -8,6 +8,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -31,6 +32,7 @@ from appshield.licensing import (
 )
 from appshield.play_integrity import (
     GooglePlayIntegrityClient,
+    PlayIntegrityError,
     PlayIntegrityEvaluation,
     PlayIntegrityPolicy,
     evaluate_play_integrity_payload,
@@ -476,3 +478,204 @@ def test_system_x_extracted_modules_preserve_reexports() -> None:
     assert reexported_export_json is export_report_json
     assert reexported_format_term is format_report_terminal
     assert reexported_format_md is format_report_markdown
+
+
+@pytest.mark.unit
+def test_play_integrity_edge_cases_and_network_unavailable() -> None:
+    now = datetime.now(timezone.utc)
+    cert_sha = "e" * 64
+    req_details: dict[str, Any] = {
+        "requestPackageName": "com.appshield.pi",
+        "nonce": "n-1",
+        "timestampMillis": int(now.timestamp() * 1000),
+    }
+    base: dict[str, Any] = {
+        "requestDetails": req_details,
+        "appIntegrity": {
+            "appRecognitionVerdict": "PLAY_RECOGNIZED",
+            "packageName": "com.appshield.pi",
+            "certificateSha256Digest": [cert_sha],
+        },
+        "deviceIntegrity": {"deviceRecognitionVerdict": ["MEETS_DEVICE_INTEGRITY"]},
+        "accountDetails": {"appLicensingVerdict": "UNLICENSED"},
+    }
+
+    # Expired token
+    expired = {
+        **base,
+        "requestDetails": {
+            **req_details,
+            "timestampMillis": int((now - timedelta(seconds=600)).timestamp() * 1000),
+        },
+    }
+    r_exp = evaluate_play_integrity_payload(
+        expired,
+        expected_package_name="com.appshield.pi",
+        expected_cert_sha256=cert_sha,
+        expected_nonce="n-1",
+        now_utc=now,
+    )
+    assert r_exp.reason_code == "PLAY_INTEGRITY_EXPIRED"
+
+    # Nonce mismatch
+    r_nonce = evaluate_play_integrity_payload(
+        base,
+        expected_package_name="com.appshield.pi",
+        expected_cert_sha256=cert_sha,
+        expected_nonce="wrong-nonce",
+        now_utc=now,
+    )
+    assert r_nonce.reason_code == "PLAY_INTEGRITY_NONCE_MISMATCH"
+
+    # Cert mismatch
+    r_cert = evaluate_play_integrity_payload(
+        base,
+        expected_package_name="com.appshield.pi",
+        expected_cert_sha256="f" * 64,
+        expected_nonce="n-1",
+        now_utc=now,
+    )
+    assert r_cert.reason_code == "PLAY_INTEGRITY_CERT_MISMATCH"
+
+    # Licensed account required
+    r_lic = evaluate_play_integrity_payload(
+        base,
+        expected_package_name="com.appshield.pi",
+        expected_cert_sha256=cert_sha,
+        expected_nonce="n-1",
+        policy=PlayIntegrityPolicy(require_licensed_account=True),
+        now_utc=now,
+    )
+    assert r_lic.reason_code == "PLAY_INTEGRITY_ACCOUNT_UNLICENSED"
+
+    # Non-HTTPS endpoint rejected
+    bad_client = GooglePlayIntegrityClient(
+        access_token_provider=lambda: "tok",
+        endpoint_template="http://insecure.example/{package_name}",
+    )
+    with pytest.raises(PlayIntegrityError, match="https://"):
+        bad_client.decode_and_evaluate(
+            integrity_token="t",
+            expected_package_name="com.appshield.pi",
+            expected_cert_sha256=cert_sha,
+            expected_nonce="n-1",
+            policy=PlayIntegrityPolicy(),
+        )
+
+    # Network failure fails closed as PLAY_INTEGRITY_UNAVAILABLE
+    net_client = GooglePlayIntegrityClient(access_token_provider=lambda: "tok")
+    with patch(
+        "urllib.request.urlopen",
+        side_effect=urllib.error.URLError("network unreachable"),
+    ):
+        r_net = net_client.decode_and_evaluate(
+            integrity_token="t",
+            expected_package_name="com.appshield.pi",
+            expected_cert_sha256=cert_sha,
+            expected_nonce="n-1",
+            policy=PlayIntegrityPolicy(),
+        )
+    assert r_net.passed is False
+    assert r_net.reason_code == "PLAY_INTEGRITY_UNAVAILABLE"
+    assert r_net.is_live_google_verified is False
+
+
+@pytest.mark.jvm
+def test_server_auth_rate_limit_revocation_renewal_and_keys_cli(
+    tmp_path: Path,
+) -> None:
+    priv_p = tmp_path / "s_priv.pem"
+    pub_p = tmp_path / "s_pub.pem"
+    generate_ecdsa_keypair(priv_p, pub_p)
+    cert_sha = "1" * 64
+    svc = ServerAuthorizationService(
+        server_private_key_b64=priv_p.read_text(encoding="utf-8"),
+        server_public_key_b64=pub_p.read_text(encoding="utf-8"),
+        policy=AuthorizationPolicy(rate_limit_per_minute=2),
+    )
+    svc.register_entitlement(
+        EntitlementRecord(
+            license_id="lic-rl-1",
+            package_name="com.appshield.rl",
+            expected_cert_sha256=cert_sha,
+            expires_at_utc=datetime.now(timezone.utc) + timedelta(days=5),
+        )
+    )
+    assert svc.revoke_license("lic-rl-1") is True
+    assert svc.unrevoke_license("lic-rl-1") is True
+    assert (
+        svc.renew_entitlement(
+            "lic-rl-1",
+            new_expires_at_utc=datetime.now(timezone.utc) + timedelta(days=60),
+        )
+        is True
+    )
+    rec = svc.get_entitlement("lic-rl-1")
+    assert rec is not None and rec.revoked is False
+
+    with ReferenceAuthorizationServer(svc) as srv:
+        c1, _ = _http_json(f"{srv.base_url}/v1/challenge", method="POST", payload={})
+        c2, _ = _http_json(f"{srv.base_url}/v1/challenge", method="POST", payload={})
+        c3, err3 = _http_json(f"{srv.base_url}/v1/challenge", method="POST", payload={})
+        assert c1 == 200 and c2 == 200 and c3 == 429
+        assert err3["error"] == "rate_limit_exceeded"
+
+    # CLI keys register -> rotate -> revoke + role separation
+    reg_file = tmp_path / "reg.json"
+    ev_priv = tmp_path / "ev_priv.pem"
+    ev_pub = tmp_path / "ev_pub.pem"
+    _, _, ev_kid = generate_ecdsa_keypair(ev_priv, ev_pub)
+    assert (
+        cli_main(
+            [
+                "keys",
+                "register",
+                "--registry",
+                str(reg_file),
+                "--public-key",
+                str(ev_pub),
+                "--role",
+                "evidence_signing",
+                "--owner",
+                "ci-bot",
+            ]
+        )
+        == 0
+    )
+    ev_priv2 = tmp_path / "ev_priv2.pem"
+    ev_pub2 = tmp_path / "ev_pub2.pem"
+    assert (
+        cli_main(
+            [
+                "keys",
+                "rotate",
+                "--registry",
+                str(reg_file),
+                "--old-key-id",
+                ev_kid,
+                "--new-private-out",
+                str(ev_priv2),
+                "--new-public-out",
+                str(ev_pub2),
+            ]
+        )
+        == 0
+    )
+    assert (
+        cli_main(
+            [
+                "keys",
+                "revoke",
+                "--registry",
+                str(reg_file),
+                "--key-id",
+                ev_kid,
+                "--reason",
+                "rotated",
+            ]
+        )
+        == 0
+    )
+    loaded = load_key_registry(reg_file)
+    assert len(loaded.active_keys(role="evidence_signing")) == 1
+    assert len(loaded.active_keys(role="license_signing")) == 0
