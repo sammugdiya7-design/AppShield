@@ -16,19 +16,19 @@ It is built for Android developers and security engineers who want verifiable R8
 - **String and asset vaults**: Encrypts targeted strings pre-R8 with OW2 ASM 9.2 (`AES/GCM/NoPadding`) and encrypts selected `assets/` files into `.enc` blobs readable in memory via `AppShieldAssetVault.openAsset`.
 - **Native and JNI hardening**: Discovers CMake and `ndk-build` modules, applies `-fvisibility=hidden`, `--exclude-libs,ALL`, and `--version-script`, retains private unstripped symbols via `--native-symbols-out`, and verifies JNI bindings across R8.
 - **ELF, 16 KB, and integrity checks**: Inspects ELF32/ELF64 headers, `PT_LOAD` and `PT_GNU_RELRO` 16 KB alignment, APK ZIP alignment, and per-ABI native SHA-256 manifests.
-- **Runtime checks and ECDSA licensing**: Stages non-destructive debugger, instrumentation, and native-library checks alongside offline ECDSA P-256 license verification and a locally testable challenge-response reference server (`appshield/server_auth.py`).
+- **Runtime checks, key lifecycle, and ECDSA licensing**: Stages non-destructive debugger, instrumentation, and native-library checks alongside offline ECDSA P-256 license verification (`appshield license inspect`), key lifecycle management (`appshield keys`), a challenge-response authorization service (`appshield/server_auth.py`), and a server-side Google Play Integrity policy interface (`appshield/play_integrity.py`).
 - **Protection profiles and portable verification**: Supports `--profile standard|enhanced|maximum` and exports SHA-256-bound `.evidence.json` bundles (with optional ECDSA P-256 signatures via `--evidence-public-key`) for standalone `appshield verify` runs.
 
 ## Installation
 
-AppShield `0.2.1` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17 (`JAVA_HOME`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+`, and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
+AppShield `0.3.0` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17 (`JAVA_HOME`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+`, and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
 
-Install from the release wheel (`v0.2.1` release candidate, or published [v0.2.0 GitHub Pre-release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) / [v0.1.0 release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0); PyPI is not published yet):
+Install from the release wheel (`v0.3.0` release candidate, or published [v0.2.1 GitHub Pre-release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.1) / [v0.2.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) / [v0.1.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0); PyPI is not published yet):
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install appshield-0.2.1-py3-none-any.whl
+pip install appshield-0.3.0-py3-none-any.whl
 ```
 
 To check offline Gradle/ASM/bundletool caches or bootstrap them with explicit network authorization and checksum verification:
@@ -159,15 +159,17 @@ Client-side protections running on user-controlled devices raise the reverse-eng
 
 - **Public-key replacement (`FND-SYS-E-01`, high)**: In client-only offline builds, an attacker can unpack the APK, replace the embedded ECDSA public key and expected signing certificate, re-sign the APK, and forge a matching license. Closing this requires deploying an external trusted authorization server and platform attestation.
 - **Client-side key shares (`FND-SYS-D-01`, medium)**: XOR-split HMAC and asset-vault shares embedded in DEX bytecode are obfuscated consistency checks, not hardware secrets.
-- **Server authorization**: `appshield/server_auth.py` is a locally testable reference service, not a hosted production backend, and live Google Play Integrity is not integrated.
+- **Server authorization & Play Integrity**: `appshield/server_auth.py` is a locally testable reference service, not a hosted production backend, and live Google Play Integrity API verification requires external Play Console + Google Cloud credentials.
 - **Unverified environments**: Physical ARM64 hardware runtime, genuine 16 KB (`ps16k`) Android kernel runtime, live Frida instrumentation resistance, and numeric constant / TEE Keystore vaulting (`FR-022`) remain pending.
 
 ## Documentation
 
 - [docs/EXAMPLES.md](docs/EXAMPLES.md) — End-to-end configuration, profiles, and troubleshooting
+- [docs/PRODUCTION_DEPLOYMENT.md](docs/PRODUCTION_DEPLOYMENT.md) — Authorization server, Play Integrity, key lifecycle, and `v0.2.1` migration
+- [docs/REQUIREMENTS_TRACEABILITY_V030.md](docs/REQUIREMENTS_TRACEABILITY_V030.md) — PRD requirements traceability matrix
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Technical architecture and subsystem boundaries
 - [PRD.md](PRD.md) — Product requirements and completion status
-- [CHANGELOG.md](CHANGELOG.md) — Release history for `0.1.0` and `0.2.0`
+- [CHANGELOG.md](CHANGELOG.md) — Release history
 - [docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md](docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md) — Independent adversarial attack audit
 - [docs/FINAL_PRODUCTION_READINESS_AUDIT.md](docs/FINAL_PRODUCTION_READINESS_AUDIT.md) — System G readiness assessment
 

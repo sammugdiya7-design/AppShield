@@ -248,6 +248,62 @@ def build_parser() -> argparse.ArgumentParser:
     lic_ver.add_argument("--package-name", type=str, default=None)
     lic_ver.add_argument("--cert-sha256", type=str, default=None)
 
+    lic_insp = lic_sub.add_parser(
+        "inspect", help="Inspect license lifecycle status and remaining validity."
+    )
+    lic_insp.add_argument("--license", type=Path, required=True)
+    lic_insp.add_argument("--public-key", type=Path, required=True)
+    lic_insp.add_argument("--registry", type=Path, default=None)
+    lic_insp.add_argument("--package-name", type=str, default=None)
+    lic_insp.add_argument("--cert-sha256", type=str, default=None)
+
+    # 7. keys (System V secure key lifecycle management)
+    keys_parser = subparsers.add_parser(
+        "keys",
+        help="Manage public trust-anchor registries, key rotation, and revocation.",
+    )
+    keys_sub = keys_parser.add_subparsers(
+        dest="keys_command", help="Key lifecycle actions"
+    )
+
+    keys_reg = keys_sub.add_parser(
+        "register", help="Register a public key in registry."
+    )
+    keys_reg.add_argument("--registry", type=Path, required=True)
+    keys_reg.add_argument("--public-key", type=Path, required=True)
+    keys_reg.add_argument(
+        "--role",
+        choices=[
+            "license_signing",
+            "evidence_signing",
+            "apk_upload_signing",
+            "server_auth_signing",
+        ],
+        required=True,
+    )
+    keys_reg.add_argument("--owner", type=str, required=True)
+
+    keys_rot = keys_sub.add_parser("rotate", help="Rotate an active ECDSA keypair.")
+    keys_rot.add_argument("--registry", type=Path, required=True)
+    keys_rot.add_argument("--old-key-id", type=str, required=True)
+    keys_rot.add_argument("--new-private-out", type=Path, required=True)
+    keys_rot.add_argument("--new-public-out", type=Path, required=True)
+    keys_rot.add_argument("--owner", type=str, default=None)
+    keys_rot.add_argument("--overwrite", action="store_true", default=False)
+
+    keys_rev = keys_sub.add_parser("revoke", help="Revoke a managed key.")
+    keys_rev.add_argument("--registry", type=Path, required=True)
+    keys_rev.add_argument("--key-id", type=str, required=True)
+    keys_rev.add_argument("--reason", type=str, default="unspecified")
+
+    keys_list = keys_sub.add_parser("list", help="List managed keys in a registry.")
+    keys_list.add_argument("--registry", type=Path, required=True)
+
+    keys_sub.add_parser(
+        "assess-hardware",
+        help="Assess hardware-backed keystore feasibility on this host.",
+    )
+
     # 6. evidence (System O portable verification evidence signing & inspection)
     ev_parser = subparsers.add_parser(
         "evidence",
@@ -1047,6 +1103,34 @@ def cmd_license(parsed_args: argparse.Namespace) -> int:
             for reason in reasons:
                 print(f"  Note        : {reason}")
             return 0 if status in ("VALID", "DEVELOPMENT_VALID") else 1
+        if sub == "inspect":
+            from appshield.key_lifecycle import load_key_registry
+            from appshield.licensing import inspect_license_status
+
+            raw_lic = parsed_args.license.read_text(encoding="utf-8")
+            pub_b64 = normalize_public_key_b64(
+                parsed_args.public_key.read_text(encoding="utf-8")
+            )
+            revoked_ids: set[str] | None = None
+            if parsed_args.registry is not None:
+                revoked_ids = load_key_registry(parsed_args.registry).revoked_key_ids()
+            info = inspect_license_status(
+                raw_lic,
+                public_key_b64=pub_b64,
+                expected_package_name=parsed_args.package_name,
+                expected_cert_sha256=parsed_args.cert_sha256,
+                revoked_key_ids=revoked_ids,
+            )
+            print(f"License Status  : {info['status']}")
+            print(f"  License ID    : {info['license_id']}")
+            print(f"  Package       : {info['package_name']}")
+            print(f"  Expires At    : {info['expires_at']}")
+            print(f"  Days Remaining: {info['days_remaining']}")
+            print(f"  Near Expiry   : {info['near_expiry']}")
+            print(f"  Dev Mode      : {info['development_mode']}")
+            for reason in info["reasons"]:
+                print(f"  Note          : {reason}")
+            return 0 if info["status"] in ("VALID", "DEVELOPMENT_VALID") else 1
     except (LicensingError, OSError) as exc:
         print(f"Licensing Error: {exc}", file=sys.stderr)
         return 1
@@ -1139,6 +1223,92 @@ def cmd_evidence(parsed_args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_keys(parsed_args: argparse.Namespace) -> int:
+    """Handle `appshield keys` lifecycle subcommands."""
+    from appshield.key_lifecycle import (
+        KeyLifecycleError,
+        KeyRegistry,
+        assess_hardware_backed_keystore,
+        load_key_registry,
+        register_public_key,
+        revoke_key,
+        rotate_ecdsa_keypair,
+        save_key_registry,
+    )
+    from appshield.licensing import LicensingError
+
+    sub = getattr(parsed_args, "keys_command", None)
+    if not sub:
+        print(
+            "Usage: appshield keys {register,rotate,revoke,list,assess-hardware}",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        if sub == "assess-hardware":
+            info = assess_hardware_backed_keystore()
+            print(f"Host Platform             : {info.host_platform}")
+            print(
+                f"Host Hardware Keystore    : {'SUPPORTED' if info.host_hardware_keystore_supported else 'NOT IMPLEMENTED'}"
+            )
+            print(
+                f"Android TEE / StrongBox   : {info.android_tee_strongbox_applicable}"
+            )
+            print(f"Host KMS / HSM            : {info.host_kms_hsm_required}")
+            print(f"Summary                   : {info.summary}")
+            return 0
+        if sub == "register":
+            reg = (
+                load_key_registry(parsed_args.registry)
+                if parsed_args.registry.exists()
+                else KeyRegistry()
+            )
+            meta = register_public_key(
+                reg,
+                public_key_path=parsed_args.public_key,
+                role=parsed_args.role,
+                owner=parsed_args.owner,
+            )
+            save_key_registry(reg, parsed_args.registry)
+            print(
+                f"Registered key '{meta.key_id}' (role={meta.role}, owner={meta.owner})"
+            )
+            return 0
+        if sub == "rotate":
+            reg = load_key_registry(parsed_args.registry)
+            new_meta, priv_p, pub_p = rotate_ecdsa_keypair(
+                reg,
+                old_key_id=parsed_args.old_key_id,
+                new_private_out=parsed_args.new_private_out,
+                new_public_out=parsed_args.new_public_out,
+                owner=parsed_args.owner,
+                overwrite=parsed_args.overwrite,
+            )
+            save_key_registry(reg, parsed_args.registry)
+            print(
+                f"Rotated '{parsed_args.old_key_id}' -> '{new_meta.key_id}' "
+                f"(priv='{priv_p}', pub='{pub_p}')"
+            )
+            return 0
+        if sub == "revoke":
+            reg = load_key_registry(parsed_args.registry)
+            meta = revoke_key(reg, key_id=parsed_args.key_id, reason=parsed_args.reason)
+            save_key_registry(reg, parsed_args.registry)
+            print(f"Revoked key '{meta.key_id}' (reason={meta.revocation_reason})")
+            return 0
+        if sub == "list":
+            reg = load_key_registry(parsed_args.registry)
+            for meta in reg.keys.values():
+                print(
+                    f"{meta.key_id}  role={meta.role}  status={meta.status}  owner={meta.owner}"
+                )
+            return 0
+    except (KeyLifecycleError, LicensingError, OSError) as exc:
+        print(f"Key Lifecycle Error: {exc}", file=sys.stderr)
+        return 1
+    return 2
+
+
 def main(args: list[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = build_parser()
@@ -1192,6 +1362,8 @@ def main(args: list[str] | None = None) -> int:
         return cmd_license(parsed_args)
     elif parsed_args.command == "evidence":
         return cmd_evidence(parsed_args)
+    elif parsed_args.command == "keys":
+        return cmd_keys(parsed_args)
 
     return 0
 

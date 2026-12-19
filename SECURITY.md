@@ -4,7 +4,8 @@
 
 | Version | Status | Notes |
 |---|---|---|
-| `0.2.1` (RC) | Release Candidate (`v0.2.1-dev`) | Hardened key permissions, evidence trust semantics, bounded ZIP/DEX parsing, clean Python 3.10+ packaging |
+| `0.3.0` (RC) | Release Candidate (`v0.3.0-dev`) | Production authorization policy, Play Integrity server interface, key lifecycle registry (`appshield keys`), and license renewal/inspection |
+| `0.2.1` | Pre-release | Hardened key permissions, evidence trust semantics, bounded ZIP/DEX parsing, clean Python 3.10+ packaging, Linux KVM Android runtime CI |
 | `0.2.0` | Pre-release | Android APK & AAB (`bundletool 1.17.2`) protection; see documented limitations below |
 | `0.1.0` | Historical Release | Initial Android APK release |
 

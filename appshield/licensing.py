@@ -615,6 +615,7 @@ def verify_signed_license_text(
     expected_package_name: str | None = None,
     expected_cert_sha256: str | None = None,
     now_utc: datetime | None = None,
+    revoked_key_ids: set[str] | None = None,
 ) -> tuple[LicenseRuntimeStatus, LicenseClaims | None, list[str]]:
     """
     Strictly verify a signed license JSON string offline using ECDSA P-256.
@@ -668,6 +669,16 @@ def verify_signed_license_text(
     # Verify ECDSA P-256 signature over exact payload_b64 ASCII bytes
     try:
         norm_pub = normalize_public_key_b64(public_key_b64)
+        pub_key_id = compute_public_key_id(norm_pub)
+        env_key_id = str(envelope.get("key_id") or "")
+        if revoked_key_ids and (
+            pub_key_id in revoked_key_ids or env_key_id in revoked_key_ids
+        ):
+            return (
+                "INVALID_SIGNATURE",
+                claims,
+                [f"Signing key is revoked (key_id={pub_key_id})."],
+            )
         java_bin, helper_dir = _ensure_crypto_helper_dir()
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -739,6 +750,80 @@ def verify_signed_license_text(
         "DEVELOPMENT_VALID" if claims.development_mode else "VALID"
     )
     return status, claims, reasons
+
+
+def renew_signed_license(
+    existing_license_json: str,
+    *,
+    private_key_path: Path,
+    public_key_path: Path | None = None,
+    valid_days: int = 365,
+    expires_at: str | None = None,
+    enabled_features: tuple[str, ...] | None = None,
+    now_utc: datetime | None = None,
+) -> SignedLicenseEnvelope:
+    """Re-sign an existing license payload with an extended expiry and optional updated features."""
+    envelope = strict_json_loads(existing_license_json)
+    payload_b64 = envelope.get("payload_b64")
+    if not isinstance(payload_b64, str):
+        raise LicensingError("Existing license envelope missing 'payload_b64'.")
+    claims_dict = strict_json_loads(_b64u_decode(payload_b64).decode("utf-8"))
+    claims = validate_license_claims_dict(claims_dict)
+
+    now = (now_utc or datetime.now(timezone.utc)).replace(microsecond=0)
+    issued_str = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return sign_license(
+        private_key_path=private_key_path,
+        public_key_path=public_key_path,
+        package_name=claims.package_name,
+        expected_cert_sha256=claims.expected_cert_sha256,
+        enabled_features=enabled_features or claims.enabled_features,
+        license_id=claims.license_id,
+        issued_at=issued_str,
+        expires_at=expires_at,
+        valid_days=valid_days,
+        device_binding_policy=claims.device_binding_policy,
+        development_mode=claims.development_mode,
+    )
+
+
+def inspect_license_status(
+    raw_json: str,
+    *,
+    public_key_b64: str,
+    expected_package_name: str | None = None,
+    expected_cert_sha256: str | None = None,
+    now_utc: datetime | None = None,
+    revoked_key_ids: set[str] | None = None,
+    near_expiry_days: int = 30,
+) -> dict[str, Any]:
+    """Return structured lifecycle diagnostics for a signed license."""
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    status, claims, reasons = verify_signed_license_text(
+        raw_json,
+        public_key_b64=public_key_b64,
+        expected_package_name=expected_package_name,
+        expected_cert_sha256=expected_cert_sha256,
+        now_utc=now,
+        revoked_key_ids=revoked_key_ids,
+    )
+    days_remaining: int | None = None
+    near_expiry = False
+    if claims is not None:
+        exp_dt = _parse_utc_iso(claims.expires_at, "expires_at")
+        days_remaining = int((exp_dt - now).total_seconds() // 86400)
+        near_expiry = 0 <= days_remaining <= near_expiry_days
+    return {
+        "status": status,
+        "license_id": claims.license_id if claims else None,
+        "package_name": claims.package_name if claims else None,
+        "expires_at": claims.expires_at if claims else None,
+        "days_remaining": days_remaining,
+        "near_expiry": near_expiry,
+        "development_mode": claims.development_mode if claims else False,
+        "enabled_features": list(claims.enabled_features) if claims else [],
+        "reasons": reasons,
+    }
 
 
 def build_server_auth_asset_payload(cfg: ServerAuthorizationConfig) -> dict[str, Any]:

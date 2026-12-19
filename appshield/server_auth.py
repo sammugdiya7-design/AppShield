@@ -40,8 +40,58 @@ from appshield.licensing import (
     normalize_public_key_b64,
     strict_json_loads,
 )
+from appshield.play_integrity import (
+    PlayIntegrityPolicy,
+    PlayIntegrityVerifier,
+)
 
 SERVER_AUTH_SCHEMA_VERSION = "1.0"
+
+
+@dataclass(frozen=True)
+class AuthorizationPolicy:
+    """Operational and outage policy for trusted authorization."""
+
+    outage_behavior: str = "fail_closed"
+    allow_offline_grace_seconds: int = 0
+    max_request_bytes: int = 65536
+    rate_limit_per_minute: int = 120
+    require_tls_in_production: bool = True
+
+    def __post_init__(self) -> None:
+        if self.outage_behavior not in ("fail_closed", "grace_window"):
+            raise ValueError(f"Unsupported outage_behavior: {self.outage_behavior!r}")
+        if self.allow_offline_grace_seconds < 0:
+            raise ValueError("allow_offline_grace_seconds must be >= 0")
+
+
+def evaluate_outage_fallback(
+    last_verified_at_utc: datetime | None,
+    *,
+    policy: AuthorizationPolicy | None = None,
+    now_utc: datetime | None = None,
+) -> tuple[bool, str]:
+    """
+    Evaluate defined client behavior when the authorization service is unreachable.
+    Returns `(allow_access, reason_code)`.
+    """
+    pol = policy or AuthorizationPolicy()
+    if pol.outage_behavior == "fail_closed" or pol.allow_offline_grace_seconds == 0:
+        return False, "SERVER_UNAVAILABLE_FAIL_CLOSED"
+    if last_verified_at_utc is None:
+        return False, "SERVER_UNAVAILABLE_NO_PRIOR_DECISION"
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    elapsed = (now - last_verified_at_utc.astimezone(timezone.utc)).total_seconds()
+    if 0 <= elapsed <= pol.allow_offline_grace_seconds:
+        return True, "OFFLINE_GRACE_WINDOW_ACTIVE"
+    return False, "OFFLINE_GRACE_WINDOW_EXPIRED"
+
+
+def _redact_prefix(value: str, keep: int = 6) -> str:
+    s = value.strip()
+    if len(s) <= keep:
+        return "***"
+    return f"{s[:keep]}..."
 
 
 def _sign_payload_b64(payload_b64: str, private_key_b64: str) -> str:
@@ -145,7 +195,13 @@ class ServerAuthorizationService:
     decision_ttl_seconds: int = 300
     max_pending_challenges: int = 10000
     require_play_integrity: bool = False
+    play_integrity_verifier: PlayIntegrityVerifier | None = None
+    play_integrity_policy: PlayIntegrityPolicy = field(
+        default_factory=PlayIntegrityPolicy
+    )
+    policy: AuthorizationPolicy = field(default_factory=AuthorizationPolicy)
     _challenges: dict[str, ChallengeRecord] = field(default_factory=dict)
+    _audit_events: list[dict[str, Any]] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def __post_init__(self) -> None:
@@ -171,6 +227,80 @@ class ServerAuthorizationService:
             rec.revoked = True
             rec.revocation_epoch += 1
             return True
+
+    def unrevoke_license(self, license_id: str) -> bool:
+        """Restore a revoked license on the server and bump its revocation epoch."""
+        with self._lock:
+            rec = self.entitlements.get(license_id)
+            if rec is None:
+                return False
+            rec.revoked = False
+            rec.revocation_epoch += 1
+            return True
+
+    def renew_entitlement(
+        self,
+        license_id: str,
+        *,
+        new_expires_at_utc: datetime,
+        features: tuple[str, ...] | None = None,
+    ) -> bool:
+        """Extend an entitlement's expiry and optionally update its features."""
+        with self._lock:
+            rec = self.entitlements.get(license_id)
+            if rec is None:
+                return False
+            rec.expires_at_utc = new_expires_at_utc.astimezone(timezone.utc)
+            if features is not None:
+                rec.features = features
+            return True
+
+    def get_entitlement(self, license_id: str) -> EntitlementRecord | None:
+        """Return a copy of the entitlement record if present."""
+        with self._lock:
+            return self.entitlements.get(license_id)
+
+    def readiness_status(self) -> tuple[bool, dict[str, Any]]:
+        """Report server readiness including keypair and Play Integrity verifier state."""
+        play_ok = (not self.require_play_integrity) or (
+            self.play_integrity_verifier is not None
+        )
+        ready = bool(self._key_id and play_ok)
+        return ready, {
+            "ready": ready,
+            "schema_version": SERVER_AUTH_SCHEMA_VERSION,
+            "key_id": self._key_id,
+            "require_play_integrity": self.require_play_integrity,
+            "play_integrity_verifier_configured": self.play_integrity_verifier
+            is not None,
+            "entitlements_count": len(self.entitlements),
+        }
+
+    def audit_events(self) -> list[dict[str, Any]]:
+        """Return privacy-redacted operational audit events."""
+        with self._lock:
+            return list(self._audit_events)
+
+    def _record_audit(
+        self,
+        *,
+        decision: str,
+        reason_code: str,
+        package_name: str,
+        license_id: str,
+        now: datetime,
+    ) -> None:
+        event = {
+            "timestamp": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "decision": decision,
+            "reason_code": reason_code,
+            "package_name": package_name,
+            "license_id_prefix": _redact_prefix(license_id),
+        }
+        with self._lock:
+            self._audit_events.append(event)
+            if len(self._audit_events) > 1000:
+                del self._audit_events[: len(self._audit_events) - 1000]
 
     def issue_challenge(self, now_utc: datetime | None = None) -> dict[str, Any]:
         """Issue a fresh single-use cryptographic challenge nonce."""
@@ -348,9 +478,14 @@ class ServerAuthorizationService:
             )
 
         if self.require_play_integrity:
-            # Play Integrity decryption requires external Google Play Integrity API
-            # credentials; fail closed unless an externally verified verdict is provided.
             if not isinstance(play_token, str) or not play_token.strip():
+                self._record_audit(
+                    decision="DENIED",
+                    reason_code="PLAY_INTEGRITY_UNVERIFIED",
+                    package_name=package_name,
+                    license_id=license_id,
+                    now=now,
+                )
                 return 403, self._build_signed_decision(
                     decision="DENIED",
                     reason_code="PLAY_INTEGRITY_UNVERIFIED",
@@ -361,17 +496,58 @@ class ServerAuthorizationService:
                     revocation_epoch=record.revocation_epoch,
                     now=now,
                 )
-            return 403, self._build_signed_decision(
-                decision="DENIED",
-                reason_code="PLAY_INTEGRITY_VERIFIER_NOT_CONFIGURED",
-                nonce=nonce,
-                license_id=license_id,
-                package_name=package_name,
-                entitlements=(),
-                revocation_epoch=record.revocation_epoch,
-                now=now,
+            if self.play_integrity_verifier is None:
+                self._record_audit(
+                    decision="DENIED",
+                    reason_code="PLAY_INTEGRITY_VERIFIER_NOT_CONFIGURED",
+                    package_name=package_name,
+                    license_id=license_id,
+                    now=now,
+                )
+                return 403, self._build_signed_decision(
+                    decision="DENIED",
+                    reason_code="PLAY_INTEGRITY_VERIFIER_NOT_CONFIGURED",
+                    nonce=nonce,
+                    license_id=license_id,
+                    package_name=package_name,
+                    entitlements=(),
+                    revocation_epoch=record.revocation_epoch,
+                    now=now,
+                )
+            pi_eval = self.play_integrity_verifier.decode_and_evaluate(
+                integrity_token=play_token.strip(),
+                expected_package_name=package_name,
+                expected_cert_sha256=cert_sha256,
+                expected_nonce=nonce,
+                policy=self.play_integrity_policy,
+                now_utc=now,
             )
+            if not pi_eval.passed:
+                self._record_audit(
+                    decision="DENIED",
+                    reason_code=pi_eval.reason_code,
+                    package_name=package_name,
+                    license_id=license_id,
+                    now=now,
+                )
+                return 403, self._build_signed_decision(
+                    decision="DENIED",
+                    reason_code=pi_eval.reason_code,
+                    nonce=nonce,
+                    license_id=license_id,
+                    package_name=package_name,
+                    entitlements=(),
+                    revocation_epoch=record.revocation_epoch,
+                    now=now,
+                )
 
+        self._record_audit(
+            decision="AUTHORIZED",
+            reason_code="OK",
+            package_name=package_name,
+            license_id=license_id,
+            now=now,
+        )
         return 200, self._build_signed_decision(
             decision="AUTHORIZED",
             reason_code="OK",
@@ -499,10 +675,29 @@ class ReferenceAuthorizationServer:
 
     def start(self) -> ReferenceAuthorizationServer:
         service = self.service
+        rate_buckets: dict[str, list[float]] = {}
+        rate_lock = threading.Lock()
 
         class _Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
                 return
+
+            def _check_rate_limit(self) -> bool:
+                limit = service.policy.rate_limit_per_minute
+                if limit <= 0:
+                    return True
+                client_ip = str(self.client_address[0])
+                now_ts = datetime.now(timezone.utc).timestamp()
+                with rate_lock:
+                    bucket = [
+                        t for t in rate_buckets.get(client_ip, []) if now_ts - t < 60.0
+                    ]
+                    if len(bucket) >= limit:
+                        rate_buckets[client_ip] = bucket
+                        return False
+                    bucket.append(now_ts)
+                    rate_buckets[client_ip] = bucket
+                    return True
 
             def _send_json(self, status_code: int, body: dict[str, Any]) -> None:
                 raw = json.dumps(body, sort_keys=True).encode("utf-8")
@@ -514,13 +709,40 @@ class ReferenceAuthorizationServer:
 
             def do_GET(self) -> None:
                 if self.path == "/v1/health":
-                    self._send_json(200, {"status": "ok"})
+                    ready, details = service.readiness_status()
+                    self._send_json(
+                        200,
+                        {
+                            "status": "ok",
+                            "is_reference_server_only": True,
+                            "schema_version": SERVER_AUTH_SCHEMA_VERSION,
+                            "key_id": details["key_id"],
+                            "play_integrity_verifier_configured": details[
+                                "play_integrity_verifier_configured"
+                            ],
+                        },
+                    )
+                    return
+                if self.path == "/v1/ready":
+                    ready, details = service.readiness_status()
+                    self._send_json(200 if ready else 503, details)
                     return
                 self._send_json(404, {"error": "not_found"})
 
             def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length", "0"))
-                if length > 65536:
+                if not self._check_rate_limit():
+                    self._send_json(429, {"error": "rate_limit_exceeded"})
+                    return
+                raw_len = self.headers.get("Content-Length", "0")
+                try:
+                    length = int(raw_len)
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_content_length"})
+                    return
+                if length < 0:
+                    self._send_json(400, {"error": "negative_content_length"})
+                    return
+                if length > service.policy.max_request_bytes:
                     self._send_json(413, {"error": "payload_too_large"})
                     return
                 raw_body = self.rfile.read(length).decode("utf-8", errors="replace")

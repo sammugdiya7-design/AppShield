@@ -2,6 +2,23 @@
 
 All notable changes to AppShield are documented in this file.
 
+## [0.3.0] — Production Readiness & Architecture (`v0.3.0-dev`)
+
+> **Status**: Release candidate on `v0.3.0-dev` (unreleased locally).
+
+### Added & Changed
+- **System T (Production Authorization Architecture)**:
+  - Added `AuthorizationPolicy` (`fail_closed` vs. bounded `grace_window` outage fallback via `evaluate_outage_fallback`), privacy-redacted operational audit events (`audit_events`), `GET /v1/ready` readiness reporting, and strict HTTP `Content-Length` / `max_request_bytes` / per-IP rate limiting in `appshield/server_auth.py`.
+- **System U (Google Play Integrity Server-Side Interface)**:
+  - Added `appshield/play_integrity.py` (`PlayIntegrityPolicy`, `PlayIntegrityEvaluation`, `evaluate_play_integrity_payload`, `GooglePlayIntegrityClient`) wired into `ServerAuthorizationService.authorize`, explicitly distinguishing fixture evaluation from live Google API calls and failing closed when credentials are unconfigured.
+- **System V & W (Key Lifecycle & Licensing Reliability)**:
+  - Added `appshield/key_lifecycle.py` (`KeyRegistry`, role separation across `license_signing`, `evidence_signing`, `apk_upload_signing`, `server_auth_signing`, `rotate_ecdsa_keypair`, `revoke_key`, `assess_hardware_backed_keystore`) and `appshield keys {register,rotate,revoke,list,assess-hardware}` CLI commands.
+  - Added `renew_signed_license`, `inspect_license_status`, `revoked_key_ids` enforcement in `verify_signed_license_text`, and `appshield license inspect` CLI diagnostics.
+- **System X (Incremental Architectural Decomposition)**:
+  - Extracted `appshield/verify_formatters.py` and `appshield/verify_policy.py` from `appshield/verify.py` with backward-compatible re-exports.
+- **System Y (Integration Testing, CI Hardening & Documentation)**:
+  - Added `tests/test_v030_production_readiness.py`, narrowed KVM permissions in `.github/workflows/android-runtime.yml` via `setfacl`, and added [docs/PRODUCTION_DEPLOYMENT.md](docs/PRODUCTION_DEPLOYMENT.md) and [docs/REQUIREMENTS_TRACEABILITY_V030.md](docs/REQUIREMENTS_TRACEABILITY_V030.md).
+
 ## [0.2.1] — Comprehensive Security, Packaging & Reliability Remediation (`v0.2.1-dev`)
 
 > **Status**: Release candidate on `v0.2.1-dev` (unreleased locally).

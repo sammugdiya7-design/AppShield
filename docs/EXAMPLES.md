@@ -1,6 +1,6 @@
 # AppShield Quick-Start Examples
 
-This guide walks through installing AppShield `0.2.1`, checking your toolchain, generating an offline ECDSA P-256 license, protecting an Android Gradle project, and verifying the resulting APK or AAB.
+This guide walks through installing AppShield `0.3.0`, checking your toolchain, generating an offline ECDSA P-256 license, protecting an Android Gradle project, and verifying the resulting APK or AAB.
 
 ---
 
@@ -9,7 +9,7 @@ This guide walks through installing AppShield `0.2.1`, checking your toolchain, 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install --no-index --find-links .\dist appshield-0.2.1-py3-none-any.whl
+pip install --no-index --find-links .\dist appshield-0.3.0-py3-none-any.whl
 
 appshield --version
 appshield info
@@ -117,7 +117,7 @@ appshield verify dist/protected/native_jni_sample-release-protected.aab -c appsh
 - **Stale Evidence Bundle**: `appshield verify` hashes the APK and rejects `.evidence.json` files whose `apk_sha256` does not match; re-run `appshield protect` to regenerate matching evidence.
 - **Upgrade / Uninstall**:
 ```powershell
-pip install --upgrade --no-index --find-links .\dist appshield-0.2.1-py3-none-any.whl
+pip install --upgrade --no-index --find-links .\dist appshield-0.3.0-py3-none-any.whl
 pip uninstall -y appshield
 ```
 # Protect offline while retaining R8 mapping and unstripped native symbols privately

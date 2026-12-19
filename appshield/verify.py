@@ -29,7 +29,6 @@ from appshield.config import (
     CHECK_KEY_TO_ID,
     MANDATORY_ACCEPTANCE_CHECK_IDS,
     DataProtectionConfig,
-    OverwriteError,
     SigningConfig,
     VerificationConfig,
     validate_data_protection_invariants,
@@ -59,6 +58,21 @@ from appshield.signing import (
     verify_zipalign,
 )
 from appshield.vault_engine import VaultTransformLedger
+from appshield.verify_formatters import (
+    export_report_json as export_report_json,  # noqa: PLC0414
+)
+from appshield.verify_formatters import (
+    format_report_markdown as format_report_markdown,  # noqa: PLC0414
+)
+from appshield.verify_formatters import (
+    format_report_terminal as format_report_terminal,  # noqa: PLC0414
+)
+from appshield.verify_policy import (
+    VerificationPolicyResult as VerificationPolicyResult,  # noqa: PLC0414
+)
+from appshield.verify_policy import (
+    evaluate_verification_policy as evaluate_verification_policy,  # noqa: PLC0414
+)
 
 OutcomeType = Literal["VERIFIED", "HEURISTIC", "INFORMATIONAL", "FAILED", "UNSUPPORTED"]
 StatusType = Literal["PASS", "FAIL", "SKIPPED", "INFO", "INCONCLUSIVE"]
@@ -106,18 +120,6 @@ class ObjectiveCheckResult:
     observed_metric: str
     details: dict[str, Any] = field(default_factory=dict)
     recommendation: str | None = None
-
-
-@dataclass(frozen=True)
-class VerificationPolicyResult:
-    """Consistent CLI exit and release status outcome for protect and verify."""
-
-    command_exit_code: int
-    status_label: Literal["PROTECTED", "STATIC_PASSED", "UNVERIFIED", "REJECTED"]
-    mandatory_checks_ok: bool
-    missing_or_failed_mandatory: list[str]
-    non_mandatory_failures: list[str]
-    message: str
 
 
 @dataclass(frozen=True)
@@ -610,189 +612,6 @@ def _is_obfuscated_or_app_descriptor(descriptor: str, app_packages: set[str]) ->
     if "." not in cls_name:
         return True
     return bool(OBFUSCATED_SHORT_DESCRIPTOR_REGEX.match(cls_name))
-
-
-def evaluate_verification_policy(
-    report: VerificationReport,
-    verification_config: VerificationConfig | None = None,
-    *,
-    require_build_check: bool = False,
-) -> VerificationPolicyResult:
-    """
-    Evaluate consistent protection and exit policy across `protect` and `verify`.
-
-    Security invariant:
-      `fail_on_check_failure: false` ONLY suppresses non-zero command exit on
-      non-mandatory check failures once all applicable mandatory checks pass.
-      It NEVER allows missing/failed mandatory checks to produce exit code 0 or
-      an unverified APK to be marked/exported as protected.
-    """
-    ver_enabled = (
-        verification_config.enabled
-        if verification_config is not None
-        else bool(report.artifact.get("verification_enabled", True))
-    )
-    fail_on_failure = (
-        verification_config.fail_on_check_failure
-        if verification_config is not None
-        else True
-    )
-    sig_required = bool(
-        report.artifact.get(
-            "signing_required",
-            report.artifact.get("signature_type", "unsigned") != "unsigned",
-        )
-    )
-
-    if not ver_enabled:
-        return VerificationPolicyResult(
-            command_exit_code=1,
-            status_label="REJECTED",
-            mandatory_checks_ok=False,
-            missing_or_failed_mandatory=sorted(MANDATORY_ACCEPTANCE_CHECK_IDS),
-            non_mandatory_failures=[],
-            message=(
-                "Verification is disabled in configuration ('verification.enabled: false'); "
-                "mandatory protection checks were skipped and artifact is REJECTED."
-            ),
-        )
-
-    is_aab = report.artifact.get("artifact_kind") == "aab" or any(
-        c.check_id == "CHK-AAB-01" for c in report.objective_checks
-    )
-    applicable_mandatory = (
-        {"CHK-AAB-01", "CHK-SYM-01"}
-        if is_aab
-        else {"CHK-APK-01", "CHK-SYM-01", "CHK-ALN-01"}
-    )
-    if require_build_check:
-        applicable_mandatory.add("CHK-BLD-01")
-    if sig_required:
-        applicable_mandatory.add("CHK-SIG-01")
-    vault_required = bool(
-        report.artifact.get("data_protection_enabled", False)
-        or report.artifact.get("vault_required", False)
-    )
-    if vault_required:
-        applicable_mandatory.add("CHK-VLT-01")
-    native_required = bool(
-        report.artifact.get("native_protection_enabled", False)
-        and report.artifact.get("native_required", False)
-    )
-    if native_required:
-        applicable_mandatory.add("CHK-NAT-01")
-
-    checks_by_id = {c.check_id: c for c in report.objective_checks}
-    missing_or_failed: list[str] = []
-    for cid in sorted(applicable_mandatory):
-        chk = checks_by_id.get(cid)
-        if chk is None or chk.status != "PASS":
-            missing_or_failed.append(f"{cid}:{chk.status if chk else 'MISSING'}")
-        elif cid in ("CHK-VLT-01", "CHK-NAT-01") and chk.outcome != "VERIFIED":
-            missing_or_failed.append(f"{cid}:{chk.outcome}")
-
-    # If build check ran and failed/was disabled explicitly by config, always treat as mandatory failure
-    bld_chk = checks_by_id.get("CHK-BLD-01")
-    if (
-        not require_build_check
-        and bld_chk is not None
-        and (
-            bld_chk.status in ("FAIL", "INCONCLUSIVE")
-            or (
-                bld_chk.status == "SKIPPED"
-                and bld_chk.details.get("disabled_by_config")
-            )
-        )
-    ):
-        entry = f"CHK-BLD-01:{bld_chk.status}"
-        if entry not in missing_or_failed:
-            missing_or_failed.append(entry)
-
-    # Inconclusive checks or non-real build execution always block mandatory acceptance
-    inconclusive_ids = [
-        f"{c.check_id}:INCONCLUSIVE"
-        for c in report.objective_checks
-        if c.status == "INCONCLUSIVE"
-    ]
-    for inc in inconclusive_ids:
-        if inc not in missing_or_failed:
-            missing_or_failed.append(inc)
-
-    if require_build_check and not report.artifact.get("is_real_build", False):
-        missing_or_failed.append("REAL_BUILD_REQUIRED")
-
-    if missing_or_failed:
-        return VerificationPolicyResult(
-            command_exit_code=1,
-            status_label="REJECTED",
-            mandatory_checks_ok=False,
-            missing_or_failed_mandatory=missing_or_failed,
-            non_mandatory_failures=[],
-            message=(
-                "Verification REJECTED: mandatory protection checks failed or were skipped "
-                f"({', '.join(missing_or_failed)}). 'fail_on_check_failure: false' cannot bypass mandatory checks."
-            ),
-        )
-
-    non_mandatory_failures = [
-        c.check_id
-        for c in report.objective_checks
-        if c.status == "FAIL" and c.check_id not in applicable_mandatory
-    ]
-    if non_mandatory_failures:
-        exit_code = 1 if fail_on_failure else 0
-        suffix = (
-            "failing per 'fail_on_check_failure: true'."
-            if fail_on_failure
-            else "command exited 0 per 'fail_on_check_failure: false', but artifact remains UNVERIFIED and is NOT exported as protected."
-        )
-        return VerificationPolicyResult(
-            command_exit_code=exit_code,
-            status_label="UNVERIFIED",
-            mandatory_checks_ok=True,
-            missing_or_failed_mandatory=[],
-            non_mandatory_failures=non_mandatory_failures,
-            message=(
-                "Verification UNVERIFIED: non-mandatory check(s) failed "
-                f"({', '.join(non_mandatory_failures)}); {suffix}"
-            ),
-        )
-
-    if report.is_verified_protected:
-        return VerificationPolicyResult(
-            command_exit_code=0,
-            status_label="PROTECTED",
-            mandatory_checks_ok=True,
-            missing_or_failed_mandatory=[],
-            non_mandatory_failures=[],
-            message="Verified Protected Release: YES (all mandatory checks passed).",
-        )
-
-    evidence_prov = str(report.artifact.get("evidence_provenance", "IN_MEMORY"))
-    if evidence_prov == "UNVERIFIED_SIDECAR":
-        msg = (
-            "Advisory static verification checks PASSED using an UNVERIFIED_SIDECAR "
-            "evidence bundle (integrity-bound only; pass --evidence-public-key to authenticate)."
-        )
-    elif evidence_prov == "MISSING":
-        msg = (
-            "Advisory static verification checks PASSED, but artifact is UNVERIFIED RELEASE "
-            "(evidence bundle missing; pass --evidence and --evidence-public-key or run 'appshield protect')."
-        )
-    else:
-        msg = (
-            "Static verification checks PASSED, but artifact is UNVERIFIED RELEASE "
-            "(no attached Gradle build execution session; use 'appshield protect' for full build-to-APK verification)."
-        )
-
-    return VerificationPolicyResult(
-        command_exit_code=0,
-        status_label="STATIC_PASSED",
-        mandatory_checks_ok=True,
-        missing_or_failed_mandatory=[],
-        non_mandatory_failures=[],
-        message=msg,
-    )
 
 
 def _is_aab_artifact(path: Path) -> bool:
@@ -4467,127 +4286,5 @@ class VerificationEngine:
         )
 
 
-def export_report_json(
-    report: VerificationReport, output_path: Path, allow_overwrite: bool = False
-) -> Path:
-    """Write verification report to disk in JSON format."""
-    resolved = output_path.resolve()
-    if resolved.exists() and not allow_overwrite:
-        raise OverwriteError(
-            f"Destination audit report already exists: '{resolved}'. "
-            "AppShield will not overwrite existing reports without authorization. "
-            "Specify '--overwrite' to allow replacing it."
-        )
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    resolved.write_text(report.to_json(indent=2), encoding="utf-8")
-    return resolved
-
-
-def format_report_terminal(report: VerificationReport) -> str:
-    """Format verification report for human-readable terminal output."""
-    lines: list[str] = [
-        "=" * 68,
-        f"AppShield Empirical Verification Report — {report.project_name}",
-        "=" * 68,
-        f"Artifact   : {report.artifact.get('name', 'Unknown')}",
-        f"SHA-256    : {report.artifact.get('sha256', 'N/A')}",
-        f"Size       : {report.artifact.get('size_bytes', 0):,} bytes",
-        f"Sign Type  : {report.artifact.get('signature_type', 'unsigned')}",
-        f"Real Build : {'Yes' if report.artifact.get('is_real_build') else 'No (Simulated / Test Fixture)'}",
-        f"Evidence   : {report.artifact.get('evidence_provenance', 'IN_MEMORY')}",
-        "-" * 68,
-        "Objective Verification Checks (No composite scores):",
-    ]
-
-    for c in report.objective_checks:
-        badge = f"[{c.status}]"
-        lines.append(f"  {badge:<6} {c.check_id} - {c.name} ({c.outcome})")
-        lines.append(f"         Metric: {c.observed_metric}")
-        if c.recommendation:
-            lines.append(f"         Hint  : {c.recommendation}")
-
-    lines.extend(
-        [
-            "-" * 68,
-            (
-                f"Summary: {report.summary.get('passed', 0)} Passed, "
-                f"{report.summary.get('failed', 0)} Failed, "
-                f"{report.summary.get('skipped', 0)} Skipped, "
-                f"{report.summary.get('info', 0)} Informational"
-            ),
-            f"Verification Status        : {report.verification_status}",
-            f"Build Succeeded            : {'YES' if report.build_succeeded else 'NO'}",
-            f"Symbol Renaming (R8)       : {'YES' if report.is_symbol_verified else 'NO'}",
-            f"Vault Protection (System B): {report.vault_verification_status}",
-            f"Native Protection (Sys C)  : {report.native_verification_status}",
-            f"JNI Protection (Sys C4)    : {report.jni_verification_status}",
-            f"16 KB Page-Size (Sys C5)   : {report.page_size_16k_status}",
-            f"Native Integrity (Sys C6)  : {report.native_integrity_status}",
-            f"Runtime Defense (Sys D)    : {report.runtime_defense_status}",
-            f"Licensing (Sys E)          : {report.licensing_status}",
-            f"Protection Tier            : {report.protection_tier}",
-            f"Protected Release Verified : {'YES' if report.is_verified_protected else 'NO'}",
-            f"Android Installation Ready : {report.installation_readiness_status}",
-            "=" * 68,
-            f"Disclaimer: {report.disclaimer}",
-            "=" * 68,
-        ]
-    )
-
-    return "\n".join(lines)
-
-
-def format_report_markdown(report: VerificationReport) -> str:
-    """Format verification report as GitHub-flavored Markdown."""
-    lines: list[str] = [
-        f"# AppShield Verification Report: {report.project_name}",
-        "",
-        f"- **Generated At**: `{report.generated_at}`",
-        f"- **Artifact**: `{report.artifact.get('name')}`",
-        f"- **SHA-256**: `{report.artifact.get('sha256')}`",
-        f"- **File Size**: `{report.artifact.get('size_bytes', 0):,} bytes`",
-        f"- **Signature**: `{report.artifact.get('signature_type')}`",
-        f"- **Real Build**: `{'Yes' if report.artifact.get('is_real_build') else 'No (Simulated / Fixture)'}`",
-        f"- **Evidence Provenance**: `{report.artifact.get('evidence_provenance', 'IN_MEMORY')}`",
-        f"- **Verification Status**: `{report.verification_status}`",
-        f"- **Build Succeeded**: `{'Yes' if report.build_succeeded else 'No'}`",
-        f"- **Symbol Verified (R8)**: `{'Yes' if report.is_symbol_verified else 'No'}`",
-        f"- **Vault Protection**: `{report.vault_verification_status}` (`is_vault_protected={report.is_vault_protected}`)",
-        f"- **Native Protection**: `{report.native_verification_status}` (`is_native_verified={report.is_native_verified}`)",
-        f"- **JNI Protection**: `{report.jni_verification_status}` (`is_jni_verified={report.is_jni_verified}`)",
-        f"- **16 KB Page-Size (Sys C5)**: `{report.page_size_16k_status}`",
-        f"- **Native Integrity (Sys C6)**: `{report.native_integrity_status}` (`is_native_integrity_verified={report.is_native_integrity_verified}`)",
-        f"- **Runtime Defense (Sys D)**: `{report.runtime_defense_status}` (`is_runtime_defense_verified={report.is_runtime_defense_verified}`)",
-        f"- **Licensing & Authenticity (Sys E)**: `{report.licensing_status}` (`is_licensing_verified={report.is_licensing_verified}`, `is_authenticity_verified={report.is_authenticity_verified}`)",
-        f"- **Protection Tier**: `{report.protection_tier}`",
-        f"- **Verified Protected**: `{'Yes' if report.is_verified_protected else 'No'}`",
-        f"- **Installation Ready**: `{report.installation_readiness_status}`",
-        "",
-        "## Summary",
-        "",
-        "| Total Checks | Passed | Failed | Skipped | Info | Inconclusive |",
-        "|:---:|:---:|:---:|:---:|:---:|:---:|",
-        f"| {report.summary.get('total_checks')} | {report.summary.get('passed')} | {report.summary.get('failed')} | {report.summary.get('skipped')} | {report.summary.get('info')} | {report.summary.get('inconclusive')} |",
-        "",
-        "## Objective Checks",
-        "",
-        "| Check ID | Name | Category | Classification | Status | Observed Metric |",
-        "|:---|:---|:---|:---|:---:|:---|",
-    ]
-
-    for c in report.objective_checks:
-        lines.append(
-            f"| `{c.check_id}` | {c.name} | {c.category} | `{c.outcome}` | **{c.status}** | {c.observed_metric} |"
-        )
-
-    lines.extend(
-        [
-            "",
-            "## Disclaimer",
-            "",
-            "> [!NOTE]",
-            f"> {report.disclaimer}",
-        ]
-    )
-
-    return "\n".join(lines)
+# Re-exported for backward compatibility: VerificationPolicyResult, evaluate_verification_policy,
+# export_report_json, format_report_markdown, format_report_terminal.
