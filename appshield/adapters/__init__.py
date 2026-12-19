@@ -22,17 +22,23 @@ from appshield.adapters.base import (
     RuleStagingError,
     UnsupportedProjectError,
 )
+from appshield.adapters.flutter import FlutterAndroidAdapter
+from appshield.adapters.react_native import ReactNativeAndroidAdapter
 
 __all__ = [
     "APPSHIELD_STANDARD_R8_RULES",
     "FORBIDDEN_TEST_KEEP_PATTERNS",
     "AdapterError",
     "AndroidPipelineAdapter",
+    "FlutterAndroidAdapter",
+    "ReactNativeAndroidAdapter",
     "ConfigurationInspectionError",
+    "FlutterAndroidAdapter",
     "PlatformAdapter",
     "PrerequisiteCheck",
     "ProjectInspection",
     "ProtectionResult",
+    "ReactNativeAndroidAdapter",
     "RuleStagingError",
     "UnsupportedProjectError",
     "extract_block",

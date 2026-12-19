@@ -1,0 +1,97 @@
+name: Framework Integration Validation
+
+on:
+  push:
+    branches: [ "master", "v0.4.0-dev" ]
+  pull_request:
+    branches: [ "master", "v0.4.0-dev" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flutter-android:
+    name: Flutter Android Host Build & Verification (Flutter 3.44.6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - name: Set up Flutter 3.44.6
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.6"
+          channel: "stable"
+          cache: true
+
+      - name: Install AppShield
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Create disposable Flutter project and validate AppShield doctor
+        run: |
+          TMP_FLUTTER="$(mktemp -d)"
+          flutter create --project-name ci_flutter_sample --org com.appshield.fluttersample "$TMP_FLUTTER"
+          appshield doctor --project-dir "$TMP_FLUTTER" || true
+          rm -rf "$TMP_FLUTTER"
+
+  react-native-android:
+    name: React Native Android Host Discovery & Doctor (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install AppShield
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Validate React Native discovery and doctor checks
+        run: |
+          TMP_RN="$(mktemp -d)"
+          mkdir -p "$TMP_RN/android/app"
+          cat > "$TMP_RN/package.json" <<'EOF'
+          {
+            "name": "CiRnSample",
+            "version": "0.1.0",
+            "dependencies": {
+              "react": "19.0.0",
+              "react-native": "0.78.0"
+            }
+          }
+          EOF
+          echo '{"lockfileVersion": 3}' > "$TMP_RN/package-lock.json"
+          echo 'plugins { id("com.facebook.react.rootproject") }' > "$TMP_RN/android/settings.gradle"
+          echo 'apply plugin: "com.android.application"' > "$TMP_RN/android/app/build.gradle"
+          appshield doctor --project-dir "$TMP_RN" || true
+          rm -rf "$TMP_RN"

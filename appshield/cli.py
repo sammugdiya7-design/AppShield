@@ -368,9 +368,25 @@ def cmd_info() -> int:
 
 def cmd_doctor(project_dir: Path | None = None, config: Any = None) -> int:
     """Handle `appshield doctor` command."""
+    from appshield.doctor import (
+        evaluate_toolchain_compatibility,
+        get_framework_toolchain_reports,
+    )
+    from appshield.framework_discovery import discover_framework_project
+
     print("AppShield Doctor: Checking local toolchain prerequisites...")
     print("-----------------------------------------------------------------")
-    reports = run_doctor_checks(project_dir, config=config)
+    discovery = (
+        discover_framework_project(project_dir) if project_dir is not None else None
+    )
+    android_project_dir = (
+        discovery.android_dir
+        if discovery is not None and discovery.android_dir is not None
+        else project_dir
+    )
+    reports = run_doctor_checks(android_project_dir, config=config)
+    if project_dir is not None:
+        reports.extend(get_framework_toolchain_reports(project_dir))
 
     all_required_ok = True
     for item in reports:
@@ -454,6 +470,32 @@ def cmd_doctor(project_dir: Path | None = None, config: Any = None) -> int:
         )
     else:
         print(f"            Detail: {bundletool_missing_remediation()}")
+
+    if discovery is not None:
+        print("-----------------------------------------------------------------")
+        print(f"Detected Framework: {discovery.framework}")
+        if discovery.capability_matrix is not None:
+            print(f"  Scope : {discovery.capability_matrix.boundary_statement}")
+        for diag in discovery.diagnostics:
+            print(f"  Note  : {diag}")
+        for err in discovery.errors:
+            print(f"  Error : {err}")
+        compat = evaluate_toolchain_compatibility(
+            agp_version=discovery.agp_version,
+            gradle_version=discovery.gradle_version,
+            kotlin_version=discovery.kotlin_version,
+            framework=discovery.framework,
+        )
+        print(
+            f"Toolchain Matrix  : {compat.status} "
+            f"(AGP={compat.agp_version or 'unknown'}, Gradle={compat.gradle_version or 'unknown'}, "
+            f"Kotlin={compat.kotlin_version or 'unknown'})"
+        )
+        for note in compat.notes:
+            print(f"  Compat: {note}")
+        for tip in compat.setup_guidance[:3]:
+            print(f"  Guide : {tip}")
+
     print("-----------------------------------------------------------------")
     if all_required_ok:
         print("Status: All required prerequisites are met.")
@@ -647,7 +689,24 @@ def cmd_protect(
     print("Starting Android Gradle + R8 protection workflow...")
     print("-----------------------------------------------------------------")
 
-    adapter = AndroidPipelineAdapter()
+    from appshield.adapters.flutter import FlutterAndroidAdapter
+    from appshield.adapters.react_native import ReactNativeAndroidAdapter
+    from appshield.framework_discovery import discover_framework_project
+
+    fw_disc = discover_framework_project(config.input.project_dir)
+    adapter: AndroidPipelineAdapter | FlutterAndroidAdapter | ReactNativeAndroidAdapter
+    if fw_disc.framework == "flutter":
+        print(
+            "  - Framework    : flutter (Android host protection; Dart AOT out of scope)"
+        )
+        adapter = FlutterAndroidAdapter()
+    elif fw_disc.framework == "react_native":
+        print(
+            "  - Framework    : react_native (Android host protection; JS/Hermes out of scope)"
+        )
+        adapter = ReactNativeAndroidAdapter()
+    else:
+        adapter = AndroidPipelineAdapter()
     try:
         result = adapter.stage_and_protect(
             config=config,

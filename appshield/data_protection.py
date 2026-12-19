@@ -1112,19 +1112,30 @@ def discover_android_modules(
             f"Multiple Android application modules ({', '.join(m.module_path for m in selected_apps)}) "
             "require distinct per-module Vault class/package namespaces or isolated build passes."
         )
-    elif dynamic_feature_modules and any(
-        m.policy_selected for m in modules if m.module_type == "android_dynamic_feature"
+    elif (
+        dynamic_feature_modules
+        and agp_ownership_scope == "submodule_local"
+        and any(
+            m.policy_selected
+            for m in modules
+            if m.module_type == "android_dynamic_feature"
+        )
     ):
         duplicate_vault_risk = True
         duplicate_vault_risk_reason = (
-            "Base application plus dynamic feature modules risk duplicate generated Vault classes "
-            "unless runtime Vault generation targets only the base module or namespaces per feature."
+            "Base application plus dynamic feature modules with submodule-local AGP risk duplicate "
+            "generated Vault classes unless runtime Vault generation targets only the base module."
         )
     elif library_modules and agp_ownership_scope == "submodule_local":
         duplicate_vault_risk = True
         duplicate_vault_risk_reason = (
             "Submodules declare independent AGP plugins; per-module init injection must target only the "
             "application module to prevent duplicate Vault classes in checkReleaseDuplicateClasses."
+        )
+    elif dynamic_feature_modules and len(selected_apps) == 1:
+        coverage_notes.append(
+            "Centralized Vault targets only the base application module; dynamic-feature modules "
+            "remain R8-processed without emitting duplicate Vault classes."
         )
     elif len(active_android_transforms) == 1 and library_modules:
         coverage_notes.append(

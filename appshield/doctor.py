@@ -957,3 +957,208 @@ def is_android_gradle_project(project_dir: Path) -> tuple[bool, list[str]]:
         )
 
     return len(reasons) == 0, reasons
+
+
+@dataclass(frozen=True)
+class ToolchainCompatibilityReport:
+    """Version-aware compatibility assessment for Android & framework toolchains."""
+
+    framework: str
+    agp_version: str | None
+    gradle_version: str | None
+    kotlin_version: str | None
+    jdk_major: int | None
+    status: str  # COMPATIBLE | WARNING | INCOMPATIBLE | INCOMPLETE_METADATA
+    notes: list[str]
+    setup_guidance: list[str]
+
+
+def _parse_ver_tuple(ver: str | None) -> tuple[int, ...] | None:
+    if not ver:
+        return None
+    parts = re.findall(r"\d+", ver)
+    if not parts:
+        return None
+    return tuple(int(p) for p in parts[:3])
+
+
+def evaluate_toolchain_compatibility(
+    *,
+    agp_version: str | None = None,
+    gradle_version: str | None = None,
+    kotlin_version: str | None = None,
+    jdk_major: int | None = None,
+    sdk_dir: Path | None = None,
+    framework: str = "native_android",
+) -> ToolchainCompatibilityReport:
+    """
+    Evaluate AGP, Gradle, Kotlin, and JDK compatibility against official Android
+    toolchain requirements without making network calls.
+    """
+    notes: list[str] = []
+    guidance: list[str] = []
+    status = "COMPATIBLE"
+
+    agp_t = _parse_ver_tuple(agp_version)
+    gradle_t = _parse_ver_tuple(gradle_version)
+
+    if jdk_major is not None and jdk_major < 17:
+        status = "INCOMPATIBLE"
+        notes.append(
+            f"JDK {jdk_major} is below the minimum JDK 17 required by AGP 8.x/9.x."
+        )
+        guidance.append("Install OpenJDK 17+ (or set JAVA_HOME to Android Studio JBR).")
+
+    if agp_t is not None and gradle_t is not None:
+        min_gradle: tuple[int, ...] | None = None
+        if agp_t >= (9, 0):
+            min_gradle = (9, 0)
+        elif agp_t >= (8, 8):
+            min_gradle = (8, 11)
+        elif agp_t >= (8, 7):
+            min_gradle = (8, 9)
+        elif agp_t >= (8, 5):
+            min_gradle = (8, 7)
+        elif agp_t >= (8, 2):
+            min_gradle = (8, 2)
+
+        if min_gradle is not None and gradle_t < min_gradle:
+            status = "INCOMPATIBLE"
+            req_str = ".".join(str(x) for x in min_gradle)
+            notes.append(
+                f"AGP {agp_version} requires Gradle {req_str}+, but wrapper specifies Gradle {gradle_version}."
+            )
+            guidance.append(
+                f"Update android/gradle/wrapper/gradle-wrapper.properties to Gradle {req_str}+."
+            )
+    elif agp_t is None and gradle_t is None:
+        status = "INCOMPLETE_METADATA"
+        notes.append(
+            "AGP and Gradle wrapper versions could not both be determined from project files."
+        )
+
+    if sdk_dir is not None and os.name == "nt" and " " in str(sdk_dir):
+        if status == "COMPATIBLE":
+            status = "WARNING"
+        notes.append(
+            f"Android SDK path '{sdk_dir}' contains spaces, which can break NDK/CMake builds on Windows."
+        )
+        guidance.append(
+            "Consider relocating Android SDK to a space-free path (e.g., C:\\Android\\Sdk) for native/Flutter NDK builds."
+        )
+
+    if framework == "flutter":
+        guidance.extend(
+            [
+                "Run 'flutter pub get' (or 'flutter pub get --offline' when cached) before offline AppShield builds.",
+                "AppShield protects the Android host wrapper (R8, signing, alignment); Dart AOT code (libapp.so) is outside R8/Vault scope.",
+            ]
+        )
+    elif framework == "react_native":
+        guidance.extend(
+            [
+                "Ensure 'node_modules/' and package lockfile are present before offline Android builds.",
+                "Enable 'enableProguardInReleaseBuilds = true' in android/app/build.gradle for R8 host protection; JS/Hermes bundles remain outside Java/Kotlin scope.",
+            ]
+        )
+    else:
+        guidance.extend(
+            [
+                "Use '--format apk' or '--format aab' with 'appshield protect -c appshield.yaml'.",
+                "For AAB workflows, provide bundletool 1.17.2+ and jarsigner; pass '--allow-network-dependencies' once to warm offline Gradle caches.",
+            ]
+        )
+
+    return ToolchainCompatibilityReport(
+        framework=framework,
+        agp_version=agp_version,
+        gradle_version=gradle_version,
+        kotlin_version=kotlin_version,
+        jdk_major=jdk_major,
+        status=status,
+        notes=notes,
+        setup_guidance=guidance,
+    )
+
+
+def get_framework_toolchain_reports(project_dir: Path) -> list[ToolReport]:
+    """Return framework-specific ToolReport entries for Flutter or React Native projects."""
+    from appshield.framework_discovery import discover_framework_project
+
+    discovery = discover_framework_project(project_dir)
+    reports: list[ToolReport] = []
+
+    if discovery.framework == "flutter":
+        flutter_path = shutil.which("flutter")
+        reports.append(
+            ToolReport(
+                name="Flutter SDK (flutter)",
+                is_available=flutter_path is not None,
+                version=(
+                    check_command_version(["flutter", "--version"])
+                    if flutter_path
+                    else None
+                ),
+                target_version="Flutter 3.x+",
+                required=True,
+                remediation_hint=(
+                    ""
+                    if flutter_path
+                    else "Install Flutter SDK and ensure 'flutter' is on PATH."
+                ),
+                path=flutter_path,
+            )
+        )
+        dart_path = shutil.which("dart")
+        reports.append(
+            ToolReport(
+                name="Dart SDK (dart)",
+                is_available=dart_path is not None,
+                version=(
+                    check_command_version(["dart", "--version"]) if dart_path else None
+                ),
+                target_version="Dart 3.x+",
+                required=False,
+                remediation_hint=(
+                    "" if dart_path else "Ensure Flutter's bundled Dart SDK is on PATH."
+                ),
+                path=dart_path,
+            )
+        )
+    elif discovery.framework == "react_native":
+        node_path = shutil.which("node")
+        reports.append(
+            ToolReport(
+                name="Node.js (node)",
+                is_available=node_path is not None,
+                version=(
+                    check_command_version(["node", "--version"]) if node_path else None
+                ),
+                target_version="Node.js 18+",
+                required=True,
+                remediation_hint=(
+                    ""
+                    if node_path
+                    else "Install Node.js 18+ and ensure 'node' is on PATH."
+                ),
+                path=node_path,
+            )
+        )
+        npm_path = shutil.which("npm")
+        reports.append(
+            ToolReport(
+                name="npm (npm)",
+                is_available=npm_path is not None,
+                version=(
+                    check_command_version(["npm", "--version"]) if npm_path else None
+                ),
+                target_version="npm 9+",
+                required=True,
+                remediation_hint=(
+                    "" if npm_path else "Install npm and ensure 'npm' is on PATH."
+                ),
+                path=npm_path,
+            )
+        )
+
+    return reports

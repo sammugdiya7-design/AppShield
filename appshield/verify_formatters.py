@@ -72,6 +72,27 @@ def format_report_terminal(report: VerificationReport) -> str:
             f"Protection Tier            : {report.protection_tier}",
             f"Protected Release Verified : {'YES' if report.is_verified_protected else 'NO'}",
             f"Android Installation Ready : {report.installation_readiness_status}",
+        ]
+    )
+
+    fw_ctx = report.artifact.get("framework_context")
+    if isinstance(fw_ctx, dict) and fw_ctx.get("framework") in (
+        "flutter",
+        "react_native",
+    ):
+        matrix = fw_ctx.get("capability_matrix") or {}
+        lines.extend(
+            [
+                "-" * 68,
+                f"Detected Framework         : {fw_ctx.get('framework')}",
+                f"Android Host Protected     : {'YES' if report.is_verified_protected else 'NO'}",
+                "Framework Logic Protected  : NO (Dart/JS/Hermes is outside Java/Kotlin R8/Vault scope)",
+                f"Scope Boundary             : {matrix.get('boundary_statement', 'Only Android host components are processed.')}",
+            ]
+        )
+
+    lines.extend(
+        [
             "=" * 68,
             f"Disclaimer: {report.disclaimer}",
             "=" * 68,
@@ -122,6 +143,24 @@ def format_report_markdown(report: VerificationReport) -> str:
     for c in report.objective_checks:
         lines.append(
             f"| `{c.check_id}` | {c.name} | {c.category} | `{c.outcome}` | **{c.status}** | {c.observed_metric} |"
+        )
+
+    fw_ctx = report.artifact.get("framework_context")
+    if isinstance(fw_ctx, dict) and fw_ctx.get("framework") in (
+        "flutter",
+        "react_native",
+    ):
+        matrix = fw_ctx.get("capability_matrix") or {}
+        lines.extend(
+            [
+                "",
+                "## Framework Compatibility & Scope",
+                "",
+                f"- **Detected Framework**: `{fw_ctx.get('framework')}`",
+                f"- **Android Host Protected**: `{'Yes' if report.is_verified_protected else 'No'}`",
+                "- **Framework Logic Protected**: `No` (Dart/JS/Hermes application logic is outside Java/Kotlin R8/Vault scope)",
+                f"- **Boundary**: {matrix.get('boundary_statement', 'Only Android host components are processed.')}",
+            ]
         )
 
     lines.extend(
