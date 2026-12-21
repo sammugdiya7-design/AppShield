@@ -435,6 +435,15 @@ class SandboxManager:
                     # Symlink safety check: symlinks must not point outside source_dir
                     check_symlink_safety(src_file, self.source_dir)
 
+                    if src_file.is_symlink():
+                        link_target = os.readlink(src_file)
+                        if not Path(link_target).is_absolute():
+                            try:
+                                os.symlink(link_target, dest_file)
+                                continue
+                            except OSError:
+                                pass
+
                     # Safe copy: copy file content preserving permissions without modifying source
                     shutil.copy2(src_file, dest_file)
 
