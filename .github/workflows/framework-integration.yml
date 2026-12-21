@@ -220,6 +220,10 @@ jobs:
           sed -i 's/targetSdkVersion = 37/targetSdkVersion = 36/' "$RN_PROJ/android/build.gradle"
           sed -i 's/ndkVersion = "28.2.13676358"/ndkVersion = "30.0.16248370"/' "$RN_PROJ/android/build.gradle"
           sed -i 's/def enableProguardInReleaseBuilds = false/def enableProguardInReleaseBuilds = true/' "$RN_PROJ/android/app/build.gradle"
+          echo "=== RN NPX PRECHECK ==="
+          which node npx
+          ls -la "$RN_PROJ/node_modules/.bin/" | head -n 15
+          (cd "$RN_PROJ/android" && npx @react-native-community/cli config >/dev/null && echo "NPX_ORIG_OK")
           appshield doctor --project-dir "$RN_PROJ"
 
           keytool -genkeypair -keystore "$VAL_ROOT/test.jks" \
