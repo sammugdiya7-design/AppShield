@@ -568,6 +568,8 @@ def run_doctor_checks(
         agp_detected: str | None = None
         agp_build_path: Path | None = None
         agp_candidates = [
+            proj / "settings.gradle",
+            proj / "settings.gradle.kts",
             proj / "build.gradle",
             proj / "build.gradle.kts",
             proj / "app" / "build.gradle",
@@ -606,6 +608,13 @@ def run_doctor_checks(
                     agp_detected = m_cp.group(1)
                     agp_build_path = b_cand
                     break
+                if (
+                    "com.facebook.react:react-native-gradle-plugin" in txt
+                    or "com.facebook.react.rootproject" in txt
+                ):
+                    agp_detected = "managed-by-react-native-gradle-plugin"
+                    agp_build_path = b_cand
+                    break
 
         reports.append(
             ToolReport(
@@ -626,16 +635,33 @@ def run_doctor_checks(
 
         # 10e. Android Release Minification & R8 Rules Configuration
         from appshield.adapters.android import AndroidPipelineAdapter
+        from appshield.adapters.flutter import FlutterAndroidAdapter
+        from appshield.adapters.react_native import ReactNativeAndroidAdapter
+        from appshield.framework_discovery import discover_framework_project
 
-        adapter = AndroidPipelineAdapter()
-        inspection = adapter.validate_project(proj)
+        fw_root = proj.parent if proj.name == "android" else proj
+        fw_disc = discover_framework_project(fw_root)
+        if fw_disc.framework == "flutter":
+            inspection = FlutterAndroidAdapter().validate_project(fw_root)
+        elif fw_disc.framework == "react_native":
+            inspection = ReactNativeAndroidAdapter().validate_project(fw_root)
+        else:
+            inspection = AndroidPipelineAdapter().validate_project(proj)
+
+        r8_version_label: str | None = None
+        if inspection.is_supported:
+            if inspection.rules_file:
+                r8_version_label = (
+                    f"minifyEnabled=true; rules='{inspection.rules_file.name}'"
+                )
+            else:
+                r8_version_label = "minifyEnabled=true (framework release defaults)"
+
         reports.append(
             ToolReport(
                 name="Android Release R8 Configuration",
                 is_available=inspection.is_supported,
-                version=f"minifyEnabled=true; rules='{inspection.rules_file.name}'"
-                if inspection.is_supported and inspection.rules_file
-                else None,
+                version=r8_version_label,
                 target_version="minifyEnabled=true with ProGuard/R8 rules",
                 required=True,
                 remediation_hint="; ".join(inspection.errors)

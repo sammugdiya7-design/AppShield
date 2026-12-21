@@ -496,6 +496,18 @@ def locate_build_apk(
         resolved_dir / module_name / "build" / "outputs" / "apk" / build_variant,
         resolved_dir / "build" / "outputs" / "apk" / build_variant,
     ]
+    if resolved_dir.name == "android" and (resolved_dir.parent / "build").is_dir():
+        candidate_dirs.extend(
+            [
+                resolved_dir.parent
+                / "build"
+                / module_name
+                / "outputs"
+                / "apk"
+                / build_variant,
+                resolved_dir.parent / "build" / module_name / "outputs" / "flutter-apk",
+            ]
+        )
 
     target_dir: Path | None = None
     for c in candidate_dirs:
@@ -601,6 +613,15 @@ def locate_build_aab(
         resolved_dir / module_name / "build" / "outputs" / "bundle" / build_variant,
         resolved_dir / "build" / "outputs" / "bundle" / build_variant,
     ]
+    if resolved_dir.name == "android" and (resolved_dir.parent / "build").is_dir():
+        candidate_dirs.append(
+            resolved_dir.parent
+            / "build"
+            / module_name
+            / "outputs"
+            / "bundle"
+            / build_variant
+        )
 
     target_dir: Path | None = None
     for c in candidate_dirs:
@@ -666,6 +687,16 @@ def locate_r8_mapping(
         / "mapping.txt",
         resolved_dir / "build" / "outputs" / "mapping" / build_variant / "mapping.txt",
     ]
+    if resolved_dir.name == "android" and (resolved_dir.parent / "build").is_dir():
+        candidate_paths.append(
+            resolved_dir.parent
+            / "build"
+            / module_name
+            / "outputs"
+            / "mapping"
+            / build_variant
+            / "mapping.txt"
+        )
 
     for p in candidate_paths:
         if p.is_file() and p.stat().st_size > 0:

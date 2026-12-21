@@ -307,13 +307,20 @@ class ReactNativeAndroidAdapter(PlatformAdapter):
                 )
                 staged_cfg = dataclasses.replace(config, input=staged_input)
 
+                active_runner = runner or GradleRunner(
+                    project_dir=staged_android,
+                    offline=config.android.offline,
+                    timeout_seconds=600.0,
+                )
                 result = self._android.stage_and_protect(
                     staged_cfg,
                     allow_production_signing=allow_production_signing,
-                    runner=runner,
+                    runner=active_runner,
                     allow_simulated=allow_simulated,
                     mapping_out=mapping_out,
                     native_symbols_out=native_symbols_out,
+                    already_staged=True,
+                    active_sandbox=sandbox,
                 )
         except SourceImmutabilityError as exc:
             return ProtectionResult(

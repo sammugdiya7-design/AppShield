@@ -12,9 +12,9 @@ permissions:
 
 jobs:
   flutter-android:
-    name: Flutter Android Host Build & Verification (Flutter 3.44.6)
+    name: Flutter Android APK, AAB & Emulator Runtime (Flutter 3.44.6)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Check out repository
@@ -39,22 +39,151 @@ jobs:
           channel: "stable"
           cache: true
 
-      - name: Install AppShield
+      - name: Install AppShield and bootstrap bundletool
         run: |
           python -m pip install --upgrade pip
           pip install -e .
+          python scripts/bootstrap_deps.py --authorize-network
 
-      - name: Create disposable Flutter project and validate AppShield doctor
+      - name: Install Android SDK components and verify KVM
         run: |
-          TMP_FLUTTER="$(mktemp -d)"
-          flutter create --project-name ci_flutter_sample --org com.appshield.fluttersample "$TMP_FLUTTER"
-          appshield doctor --project-dir "$TMP_FLUTTER" || true
-          rm -rf "$TMP_FLUTTER"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" \
+            "platforms;android-36" \
+            "build-tools;34.0.0" \
+            "build-tools;36.0.0" \
+            "ndk;30.0.16248370" \
+            "cmake;3.22.1"
+          if command -v setfacl >/dev/null 2>&1; then
+            sudo setfacl -m "u:${USER}:rw" /dev/kvm
+          else
+            sudo usermod -aG kvm "$USER"
+          fi
+          ls -l /dev/kvm
+
+      - name: Build and verify protected Flutter APK and AAB
+        env:
+          APPSHIELD_KS_PASS: testpass123
+          APPSHIELD_KEY_PASS: testpass123
+        run: |
+          VAL_ROOT="/tmp/appshield_flutter_ci"
+          FL_PROJ="$VAL_ROOT/ci_flutter_sample"
+          rm -rf "$VAL_ROOT" && mkdir -p "$VAL_ROOT"
+          flutter create --project-name ci_flutter_sample --org com.appshield.fluttersample "$FL_PROJ"
+          sed -i 's/ndkVersion = flutter.ndkVersion/ndkVersion = "30.0.16248370"/' "$FL_PROJ/android/app/build.gradle.kts"
+          appshield doctor --project-dir "$FL_PROJ"
+
+          keytool -genkeypair -keystore "$VAL_ROOT/test.jks" \
+            -storepass "$APPSHIELD_KS_PASS" -keypass "$APPSHIELD_KEY_PASS" \
+            -alias testkey -keyalg RSA -keysize 2048 -validity 365 \
+            -dname "CN=AppShieldCI,O=Test,C=US"
+          appshield license keygen \
+            --private-out "$VAL_ROOT/ev_priv.pem" \
+            --public-out "$VAL_ROOT/ev_pub.pem"
+
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          val = Path("/tmp/appshield_flutter_ci")
+          ks = str(val / "test.jks")
+          fl = str(val / "ci_flutter_sample")
+          for fmt, task, out_name in [
+              ("apk", "assembleRelease", "out_apk"),
+              ("aab", "bundleRelease", "out_aab"),
+          ]:
+              (val / f"flutter_{fmt}.json").write_text(json.dumps({
+                  "version": "1.0",
+                  "project_name": "FlutterCI",
+                  "platform": "android",
+                  "input": {"project_dir": fl, "verify_source_immutability": True},
+                  "output": {"dir": str(val / out_name), "overwrite_existing": True},
+                  "android": {
+                      "project_type": "gradle",
+                      "build_variant": "release",
+                      "gradle_task": task,
+                      "artifact_format": fmt,
+                      "offline": True,
+                      "signing": {
+                          "enabled": True,
+                          "is_production": False,
+                          "keystore_path": ks,
+                          "key_alias": "testkey",
+                          "keystore_password_env": "APPSHIELD_KS_PASS",
+                          "key_password_env": "APPSHIELD_KEY_PASS",
+                      },
+                  },
+              }, indent=2), encoding="utf-8")
+          PY
+
+          appshield protect -c "$VAL_ROOT/flutter_apk.json" \
+            --allow-network-dependencies \
+            --mapping-out "$VAL_ROOT/flutter_mapping.txt" \
+            --evidence-signing-key "$VAL_ROOT/ev_priv.pem"
+
+          appshield verify "$VAL_ROOT/out_apk/FlutterCI-release-protected.apk" \
+            -c "$VAL_ROOT/flutter_apk.json" \
+            -m "$VAL_ROOT/flutter_mapping.txt" \
+            --evidence "$VAL_ROOT/out_apk/FlutterCI-release-protected.evidence.json" \
+            --evidence-public-key "$VAL_ROOT/ev_pub.pem"
+
+          appshield protect -c "$VAL_ROOT/flutter_aab.json" \
+            --mapping-out "$VAL_ROOT/flutter_aab_mapping.txt" \
+            --evidence-signing-key "$VAL_ROOT/ev_priv.pem"
+
+          BT_JAR="$HOME/.appshield_cache/bundletool/bundletool-all-1.17.2.jar"
+          java -jar "$BT_JAR" validate --bundle="$VAL_ROOT/out_aab/FlutterCI-release-protected.aab"
+          java -jar "$BT_JAR" build-apks \
+            --bundle="$VAL_ROOT/out_aab/FlutterCI-release-protected.aab" \
+            --output="$VAL_ROOT/flutter_universal.apks" \
+            --mode=universal \
+            --ks="$VAL_ROOT/test.jks" \
+            --ks-pass="pass:$APPSHIELD_KS_PASS" \
+            --ks-key-alias="testkey" \
+            --key-pass="pass:$APPSHIELD_KEY_PASS" \
+            --overwrite
+
+      - name: Run protected Flutter APK and AAB-derived APKs on API 34 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          disable-linux-hw-accel: false
+          script: |
+            set -euo pipefail
+            VAL_ROOT="/tmp/appshield_flutter_ci"
+            BT_JAR="$HOME/.appshield_cache/bundletool/bundletool-all-1.17.2.jar"
+            adb install -r "$VAL_ROOT/out_apk/FlutterCI-release-protected.apk"
+            adb logcat -c
+            LAUNCH_OUT=$(adb shell am start -W -n com.appshield.fluttersample.ci_flutter_sample/.MainActivity)
+            echo "$LAUNCH_OUT"
+            echo "$LAUNCH_OUT" | grep -q "Status: ok"
+            sleep 3
+            FL_PID=$(adb shell pidof com.appshield.fluttersample.ci_flutter_sample || true)
+            echo "FLUTTER_APK_PID=$FL_PID"
+            test -n "$FL_PID"
+            if adb logcat -d | grep -q "FATAL EXCEPTION"; then adb logcat -d | tail -n 50; exit 1; fi
+            adb uninstall com.appshield.fluttersample.ci_flutter_sample
+            java -jar "$BT_JAR" install-apks --apks="$VAL_ROOT/flutter_universal.apks"
+            adb logcat -c
+            LAUNCH_AAB=$(adb shell am start -W -n com.appshield.fluttersample.ci_flutter_sample/.MainActivity)
+            echo "$LAUNCH_AAB"
+            echo "$LAUNCH_AAB" | grep -q "Status: ok"
+            sleep 3
+            FL_AAB_PID=$(adb shell pidof com.appshield.fluttersample.ci_flutter_sample || true)
+            echo "FLUTTER_AAB_PID=$FL_AAB_PID"
+            test -n "$FL_AAB_PID"
+            if adb logcat -d | grep -q "FATAL EXCEPTION"; then adb logcat -d | tail -n 50; exit 1; fi
+            rm -rf "$VAL_ROOT"
 
   react-native-android:
-    name: React Native Android Host Discovery & Doctor (Node 24)
+    name: React Native Android APK, AAB & Emulator Runtime (Node 24)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
 
     steps:
       - name: Check out repository
@@ -71,27 +200,155 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install AppShield
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - name: Install AppShield and bootstrap bundletool
         run: |
           python -m pip install --upgrade pip
           pip install -e .
+          python scripts/bootstrap_deps.py --authorize-network
 
-      - name: Validate React Native discovery and doctor checks
+      - name: Install Android SDK components and verify KVM
         run: |
-          TMP_RN="$(mktemp -d)"
-          mkdir -p "$TMP_RN/android/app"
-          cat > "$TMP_RN/package.json" <<'EOF'
-          {
-            "name": "CiRnSample",
-            "version": "0.1.0",
-            "dependencies": {
-              "react": "19.0.0",
-              "react-native": "0.78.0"
-            }
-          }
-          EOF
-          echo '{"lockfileVersion": 3}' > "$TMP_RN/package-lock.json"
-          echo 'plugins { id("com.facebook.react.rootproject") }' > "$TMP_RN/android/settings.gradle"
-          echo 'apply plugin: "com.android.application"' > "$TMP_RN/android/app/build.gradle"
-          appshield doctor --project-dir "$TMP_RN" || true
-          rm -rf "$TMP_RN"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" \
+            "platforms;android-36" \
+            "build-tools;34.0.0" \
+            "build-tools;36.0.0" \
+            "ndk;30.0.16248370" \
+            "cmake;3.22.1"
+          if command -v setfacl >/dev/null 2>&1; then
+            sudo setfacl -m "u:${USER}:rw" /dev/kvm
+          else
+            sudo usermod -aG kvm "$USER"
+          fi
+          ls -l /dev/kvm
+
+      - name: Build and verify protected React Native APK and AAB
+        env:
+          APPSHIELD_KS_PASS: testpass123
+          APPSHIELD_KEY_PASS: testpass123
+        run: |
+          VAL_ROOT="/tmp/appshield_rn_ci"
+          rm -rf "$VAL_ROOT" && mkdir -p "$VAL_ROOT"
+          pushd "$VAL_ROOT" >/dev/null
+          npx --yes @react-native-community/cli@latest init CiRnSample --skip-git-init
+          popd >/dev/null
+          RN_PROJ="$VAL_ROOT/CiRnSample"
+          sed -i 's/buildToolsVersion = "37.0.0"/buildToolsVersion = "36.0.0"/' "$RN_PROJ/android/build.gradle"
+          sed -i 's/compileSdkVersion = 37/compileSdkVersion = 36/' "$RN_PROJ/android/build.gradle"
+          sed -i 's/targetSdkVersion = 37/targetSdkVersion = 36/' "$RN_PROJ/android/build.gradle"
+          sed -i 's/ndkVersion = "28.2.13676358"/ndkVersion = "30.0.16248370"/' "$RN_PROJ/android/build.gradle"
+          sed -i 's/def enableProguardInReleaseBuilds = false/def enableProguardInReleaseBuilds = true/' "$RN_PROJ/android/app/build.gradle"
+          appshield doctor --project-dir "$RN_PROJ"
+
+          keytool -genkeypair -keystore "$VAL_ROOT/test.jks" \
+            -storepass "$APPSHIELD_KS_PASS" -keypass "$APPSHIELD_KEY_PASS" \
+            -alias testkey -keyalg RSA -keysize 2048 -validity 365 \
+            -dname "CN=AppShieldCI,O=Test,C=US"
+          appshield license keygen \
+            --private-out "$VAL_ROOT/ev_priv.pem" \
+            --public-out "$VAL_ROOT/ev_pub.pem"
+
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          val = Path("/tmp/appshield_rn_ci")
+          ks = str(val / "test.jks")
+          rn = str(val / "CiRnSample")
+          for fmt, task, out_name in [
+              ("apk", "assembleRelease", "out_apk"),
+              ("aab", "bundleRelease", "out_aab"),
+          ]:
+              (val / f"rn_{fmt}.json").write_text(json.dumps({
+                  "version": "1.0",
+                  "project_name": "ReactNativeCI",
+                  "platform": "android",
+                  "input": {"project_dir": rn, "verify_source_immutability": True},
+                  "output": {"dir": str(val / out_name), "overwrite_existing": True},
+                  "android": {
+                      "project_type": "gradle",
+                      "build_variant": "release",
+                      "gradle_task": task,
+                      "artifact_format": fmt,
+                      "offline": True,
+                      "signing": {
+                          "enabled": True,
+                          "is_production": False,
+                          "keystore_path": ks,
+                          "key_alias": "testkey",
+                          "keystore_password_env": "APPSHIELD_KS_PASS",
+                          "key_password_env": "APPSHIELD_KEY_PASS",
+                      },
+                  },
+              }, indent=2), encoding="utf-8")
+          PY
+
+          appshield protect -c "$VAL_ROOT/rn_apk.json" \
+            --allow-network-dependencies \
+            --mapping-out "$VAL_ROOT/rn_mapping.txt" \
+            --evidence-signing-key "$VAL_ROOT/ev_priv.pem"
+
+          appshield verify "$VAL_ROOT/out_apk/ReactNativeCI-release-protected.apk" \
+            -c "$VAL_ROOT/rn_apk.json" \
+            -m "$VAL_ROOT/rn_mapping.txt" \
+            --evidence "$VAL_ROOT/out_apk/ReactNativeCI-release-protected.evidence.json" \
+            --evidence-public-key "$VAL_ROOT/ev_pub.pem"
+
+          appshield protect -c "$VAL_ROOT/rn_aab.json" \
+            --mapping-out "$VAL_ROOT/rn_aab_mapping.txt" \
+            --evidence-signing-key "$VAL_ROOT/ev_priv.pem"
+
+          BT_JAR="$HOME/.appshield_cache/bundletool/bundletool-all-1.17.2.jar"
+          java -jar "$BT_JAR" validate --bundle="$VAL_ROOT/out_aab/ReactNativeCI-release-protected.aab"
+          java -jar "$BT_JAR" build-apks \
+            --bundle="$VAL_ROOT/out_aab/ReactNativeCI-release-protected.aab" \
+            --output="$VAL_ROOT/rn_universal.apks" \
+            --mode=universal \
+            --ks="$VAL_ROOT/test.jks" \
+            --ks-pass="pass:$APPSHIELD_KS_PASS" \
+            --ks-key-alias="testkey" \
+            --key-pass="pass:$APPSHIELD_KEY_PASS" \
+            --overwrite
+
+      - name: Run protected React Native APK and AAB-derived APKs on API 34 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          disable-linux-hw-accel: false
+          script: |
+            set -euo pipefail
+            VAL_ROOT="/tmp/appshield_rn_ci"
+            BT_JAR="$HOME/.appshield_cache/bundletool/bundletool-all-1.17.2.jar"
+            adb install -r "$VAL_ROOT/out_apk/ReactNativeCI-release-protected.apk"
+            adb logcat -c
+            LAUNCH_OUT=$(adb shell am start -W -n com.cirnsample/.MainActivity)
+            echo "$LAUNCH_OUT"
+            echo "$LAUNCH_OUT" | grep -q "Status: ok"
+            sleep 3
+            RN_PID=$(adb shell pidof com.cirnsample || true)
+            echo "RN_APK_PID=$RN_PID"
+            test -n "$RN_PID"
+            if adb logcat -d | grep -q "FATAL EXCEPTION"; then adb logcat -d | tail -n 50; exit 1; fi
+            adb uninstall com.cirnsample
+            java -jar "$BT_JAR" install-apks --apks="$VAL_ROOT/rn_universal.apks"
+            adb logcat -c
+            LAUNCH_AAB=$(adb shell am start -W -n com.cirnsample/.MainActivity)
+            echo "$LAUNCH_AAB"
+            echo "$LAUNCH_AAB" | grep -q "Status: ok"
+            sleep 3
+            RN_AAB_PID=$(adb shell pidof com.cirnsample || true)
+            echo "RN_AAB_PID=$RN_AAB_PID"
+            test -n "$RN_AAB_PID"
+            if adb logcat -d | grep -q "FATAL EXCEPTION"; then adb logcat -d | tail -n 50; exit 1; fi
+            rm -rf "$VAL_ROOT"

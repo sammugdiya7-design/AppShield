@@ -451,3 +451,57 @@ def test_framework_aware_verification_reports(tmp_path: Path) -> None:
     assert "Framework Logic Protected  : NO" in term
     assert "## Framework Compatibility & Scope" in md
     assert "**Framework Logic Protected**: `No`" in md
+
+
+def test_flutter_redirected_build_outputs_and_stage_rules(tmp_path: Path) -> None:
+    import zipfile
+
+    from appshield.adapters.android import AndroidPipelineAdapter
+    from appshield.gradle import locate_build_aab, locate_build_apk, locate_r8_mapping
+
+    proj = _make_flutter_project(tmp_path / "flutter_out")
+    android_dir = proj / "android"
+
+    # AndroidPipelineAdapter validates Flutter android/ module and stages proguard-rules.pro
+    android_adapter = AndroidPipelineAdapter()
+    insp = android_adapter.validate_project(android_dir)
+    assert insp.is_supported is True
+    assert insp.minify_enabled is True
+    staged_rules = android_adapter.stage_rules(android_dir)
+    assert staged_rules.is_file()
+    assert staged_rules.name == "proguard-rules.pro"
+
+    # Flutter redirects Gradle buildDir to <flutter_root>/build/app/outputs/...
+    apk_dir = proj / "build" / "app" / "outputs" / "apk" / "release"
+    aab_dir = proj / "build" / "app" / "outputs" / "bundle" / "release"
+    map_dir = proj / "build" / "app" / "outputs" / "mapping" / "release"
+    apk_dir.mkdir(parents=True)
+    aab_dir.mkdir(parents=True)
+    map_dir.mkdir(parents=True)
+
+    apk_path = apk_dir / "app-release.apk"
+    with zipfile.ZipFile(apk_path, "w") as zf:
+        zf.writestr("AndroidManifest.xml", "<manifest/>")
+        zf.writestr("classes.dex", b"dex\n035\x00" + b"\x00" * 64)
+
+    aab_path = aab_dir / "app-release.aab"
+    with zipfile.ZipFile(aab_path, "w") as zf:
+        zf.writestr("BundleConfig.pb", b"cfg")
+        zf.writestr("base/manifest/AndroidManifest.xml", "<manifest/>")
+        zf.writestr("base/dex/classes.dex", b"dex\n035\x00" + b"\x00" * 64)
+
+    map_path = map_dir / "mapping.txt"
+    map_path.write_text("com.example.A -> a.a:\n", encoding="utf-8")
+
+    assert locate_build_apk(android_dir, "app", "release") == apk_path.resolve()
+    assert locate_build_aab(android_dir, "app", "release") == aab_path.resolve()
+    assert locate_r8_mapping(android_dir, "app", "release") == map_path.resolve()
+
+
+def test_doctor_framework_aware_agp_and_r8_checks(tmp_path: Path, capsys) -> None:
+    rn_proj = _make_rn_project(tmp_path / "doc_rn", proguard_enabled=True)
+    cmd_doctor(rn_proj)
+    out = capsys.readouterr().out
+    assert "Detected Framework: react_native" in out
+    assert "managed-by-react-native-gradle-plugin" in out
+    assert "[OK]       Android Release R8 Configuration" in out

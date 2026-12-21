@@ -180,6 +180,11 @@ def _extract_agp_and_kotlin_versions(
         )
     if m_agp:
         agp = m_agp.group(1)
+    elif (
+        "com.facebook.react:react-native-gradle-plugin" in combined
+        or "com.facebook.react.rootproject" in combined
+    ):
+        agp = "managed-by-react-native-gradle-plugin"
 
     m_kt = re.search(
         r"""org\.jetbrains\.kotlin\.android['"\)\s]+version\s+['"]([0-9][^'"]+)['"]""",
@@ -188,6 +193,11 @@ def _extract_agp_and_kotlin_versions(
     if not m_kt:
         m_kt = re.search(
             r"""org\.jetbrains\.kotlin:kotlin-gradle-plugin:([0-9][^'"\s]+)""",
+            combined,
+        )
+    if not m_kt:
+        m_kt = re.search(
+            r"""\bkotlinVersion\s*=\s*['"]([0-9][^'"]+)['"]""",
             combined,
         )
     if m_kt:

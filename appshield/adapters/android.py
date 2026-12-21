@@ -6,6 +6,7 @@ toolchain prerequisite discovery, and safe R8 rule staging for Android Gradle pr
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -575,10 +576,40 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     f"No 'release' buildType block found in '{build_file.relative_to(resolved)}'."
                 )
             else:
+                is_flutter_module = (
+                    "dev.flutter.flutter-gradle-plugin" in build_content
+                    or "flutter.gradle" in build_content
+                )
+                rn_pg_var = re.search(
+                    r"\benableProguardInReleaseBuilds\s*=\s*(true|false)\b",
+                    build_content,
+                )
+                uses_rn_pg_var = bool(
+                    re.search(
+                        r"\b(?:minifyEnabled\s+enableProguardInReleaseBuilds|isMinifyEnabled\s*=\s*enableProguardInReleaseBuilds)\b",
+                        release_block,
+                    )
+                )
+                explicit_minify_false = bool(
+                    re.search(
+                        r"\b(?:minifyEnabled\s+false|isMinifyEnabled\s*=\s*false)\b",
+                        release_block,
+                    )
+                )
+
                 # Check minifyEnabled
-                if re.search(
-                    r"\b(?:minifyEnabled\s+true|isMinifyEnabled\s*=\s*true)\b",
-                    release_block,
+                if (
+                    re.search(
+                        r"\b(?:minifyEnabled\s+true|isMinifyEnabled\s*=\s*true)\b",
+                        release_block,
+                    )
+                    or (
+                        uses_rn_pg_var
+                        and rn_pg_var is not None
+                        and rn_pg_var.group(1).lower() == "true"
+                    )
+                    or is_flutter_module
+                    and not explicit_minify_false
                 ):
                     minify_enabled = True
                 else:
@@ -598,9 +629,14 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 # Match quoted file names ending in .pro
                 pro_matches = re.findall(r"['\"]([^'\"]+\.pro)['\"]", release_block)
                 if not pro_matches:
-                    errors.append(
-                        f"Release buildType in '{build_file.relative_to(resolved)}' does not configure a ProGuard/R8 rules file (e.g., 'proguard-rules.pro')."
-                    )
+                    if is_flutter_module:
+                        warnings.append(
+                            "No explicit ProGuard/R8 .pro file configured in Flutter module; Flutter Gradle plugin default rules apply."
+                        )
+                    else:
+                        errors.append(
+                            f"Release buildType in '{build_file.relative_to(resolved)}' does not configure a ProGuard/R8 rules file (e.g., 'proguard-rules.pro')."
+                        )
                 else:
                     target_dir = module_dir if module_dir is not None else resolved
                     for pro_name in pro_matches:
@@ -721,7 +757,27 @@ class AndroidPipelineAdapter(PlatformAdapter):
             )
 
         target_rules_file = inspection.rules_file
-        if target_rules_file is None or not target_rules_file.is_file():
+        if target_rules_file is None:
+            if (
+                inspection.project_type
+                in (
+                    "gradle",
+                    "android_gradle",
+                    "flutter_android",
+                )
+                and (staging_resolved / (inspection.module_name or "app")).is_dir()
+            ):
+                target_rules_file = (
+                    staging_resolved
+                    / (inspection.module_name or "app")
+                    / "proguard-rules.pro"
+                )
+                target_rules_file.write_text("", encoding="utf-8")
+            else:
+                raise RuleStagingError(
+                    f"Cannot stage rules: no valid ProGuard/R8 rules file found in staging directory '{staging_resolved}'"
+                )
+        elif not target_rules_file.is_file():
             raise RuleStagingError(
                 f"Cannot stage rules: no valid ProGuard/R8 rules file found in staging directory '{staging_resolved}'"
             )
@@ -784,6 +840,8 @@ class AndroidPipelineAdapter(PlatformAdapter):
         native_symbols_out: Path | None = None,
         expected_fixture_classes: list[str] | None = None,
         expected_entry_points: list[str] | None = None,
+        already_staged: bool = False,
+        active_sandbox: SandboxManager | None = None,
     ) -> ProtectionResult:
         """
         Execute the full 16-step Android protection pipeline:
@@ -1047,15 +1105,29 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     secrets_to_redact.append(val)
 
         # 5. Isolated Staging Sandbox with structured operational error handling
-        sandbox = SandboxManager(
-            source_dir=config.input.project_dir,
-            exclude_patterns=config.input.exclude_patterns,
-            immutability_exclude_patterns=config.input.immutability_exclude_patterns,
+        is_external_sandbox = active_sandbox is not None
+        sandbox: SandboxManager = (
+            active_sandbox
+            if active_sandbox is not None
+            else SandboxManager(
+                source_dir=config.input.project_dir,
+                exclude_patterns=config.input.exclude_patterns,
+                immutability_exclude_patterns=config.input.immutability_exclude_patterns,
+            )
+        )
+        sandbox_cm: Any = (
+            contextlib.nullcontext(config.input.project_dir)
+            if is_external_sandbox
+            else sandbox
         )
 
         try:
-            with sandbox:
-                staging_dir = sandbox.staging_dir
+            with sandbox_cm:
+                staging_dir = (
+                    config.input.project_dir
+                    if (is_external_sandbox or already_staged)
+                    else sandbox.staging_dir
+                )
                 logs.append(f"Project staged in ephemeral sandbox: '{staging_dir}'")
 
                 # 6. Inject R8 protection rules into staging workspace
@@ -1503,7 +1575,13 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         metadata={"error_type": "MissingMappingFile"},
                     )
 
-                if not mapping_file.resolve().is_relative_to(staging_dir.resolve()):
+                allowed_mapping_root = (
+                    staging_dir.parent.resolve()
+                    if (is_external_sandbox or already_staged)
+                    and staging_dir.name == "android"
+                    else staging_dir.resolve()
+                )
+                if not mapping_file.resolve().is_relative_to(allowed_mapping_root):
                     raise SandboxError(
                         f"Located R8 mapping file escapes staging workspace: '{mapping_file}'"
                     )
@@ -1856,7 +1934,9 @@ class AndroidPipelineAdapter(PlatformAdapter):
                             f"Securely retained R8 mapping file to '{mapping_out_path}'"
                         )
 
-                    rel_signed_apk = signing_res.final_apk_path.relative_to(staging_dir)
+                    rel_signed_apk = signing_res.final_apk_path.relative_to(
+                        sandbox.staging_dir
+                    )
                     exported_path = sandbox.export_artifact(
                         staged_relative_path=rel_signed_apk,
                         output_dir=config.output.dir,
@@ -1996,7 +2076,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
             raise
         except GradleTimeoutError as e:
             err_msg = redact_secrets(str(e), secrets_to_redact)
-            if sandbox.integrity_violation is not None:
+            if sandbox is not None and sandbox.integrity_violation is not None:
                 err_msg += f"\nSource integrity violation detected: {sandbox.integrity_violation}"
                 logs.append(
                     f"Source integrity violation detected: {sandbox.integrity_violation}"
@@ -2011,7 +2091,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     "error_type": "GradleTimeoutError",
                     "timeout_seconds": str(e.timeout_seconds),
                     "source_integrity_verified": str(
-                        sandbox.integrity_violation is None
+                        sandbox is None or sandbox.integrity_violation is None
                     ),
                 },
             )
@@ -2030,7 +2110,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     "\nRemediation: Missing offline Gradle dependencies detected. "
                     "Re-run with '--allow-network-dependencies' once to populate the local Gradle cache."
                 )
-            if sandbox.integrity_violation is not None:
+            if sandbox is not None and sandbox.integrity_violation is not None:
                 err_msg += f"\nSource integrity violation detected: {sandbox.integrity_violation}"
                 logs.append(
                     f"Source integrity violation detected: {sandbox.integrity_violation}"
@@ -2045,7 +2125,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     "error_type": "GradleExecutionError",
                     "exit_code": str(e.exit_code),
                     "source_integrity_verified": str(
-                        sandbox.integrity_violation is None
+                        sandbox is None or sandbox.integrity_violation is None
                     ),
                 },
             )
@@ -2067,7 +2147,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 redact_secrets(str(e), secrets_to_redact),
                 sensitive_dp,
             )
-            if sandbox.integrity_violation is not None:
+            if sandbox is not None and sandbox.integrity_violation is not None:
                 err_msg += f"\nSource integrity violation detected: {sandbox.integrity_violation}"
                 logs.append(
                     f"Source integrity violation detected: {sandbox.integrity_violation}"
@@ -2081,7 +2161,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                 metadata={
                     "error_type": type(e).__name__,
                     "source_integrity_verified": str(
-                        sandbox.integrity_violation is None
+                        sandbox is None or sandbox.integrity_violation is None
                     ),
                 },
             )

@@ -298,18 +298,70 @@ class FlutterAndroidAdapter(PlatformAdapter):
                         error_message="Staged Flutter project missing 'android/' directory.",
                     )
 
+                # Populate ephemeral android/local.properties in staging so Flutter's
+                # settings.gradle(.kts) can locate flutter.sdk and sdk.dir without
+                # depending on excluded host-specific local.properties.
+                import os
+
+                lp_lines: list[str] = []
+                orig_lp = config.input.project_dir / "android" / "local.properties"
+                if orig_lp.is_file():
+                    lp_lines.extend(
+                        orig_lp.read_text(
+                            encoding="utf-8", errors="ignore"
+                        ).splitlines()
+                    )
+                if not any(line.startswith("flutter.sdk=") for line in lp_lines):
+                    flutter_bin = shutil.which("flutter")
+                    flutter_root = (
+                        str(Path(flutter_bin).resolve().parent.parent)
+                        if flutter_bin
+                        else os.environ.get("FLUTTER_ROOT", "")
+                    )
+                    if flutter_root:
+                        lp_lines.append(
+                            "flutter.sdk=" + flutter_root.replace("\\", "/")
+                        )
+                if not any(line.startswith("sdk.dir=") for line in lp_lines):
+                    sdk_dir = os.environ.get("ANDROID_HOME") or os.environ.get(
+                        "ANDROID_SDK_ROOT", ""
+                    )
+                    if sdk_dir:
+                        lp_lines.append("sdk.dir=" + sdk_dir.replace("\\", "/"))
+                if lp_lines:
+                    (staged_android / "local.properties").write_text(
+                        "\n".join(lp_lines) + "\n", encoding="utf-8"
+                    )
+
+                inner_excludes = [
+                    pat
+                    for pat in (
+                        config.input.exclude_patterns
+                        or DEFAULT_STAGING_EXCLUDE_PATTERNS
+                    )
+                    if pat != "local.properties"
+                ]
                 staged_input = dataclasses.replace(
-                    config.input, project_dir=staged_android
+                    config.input,
+                    project_dir=staged_android,
+                    exclude_patterns=inner_excludes,
                 )
                 staged_cfg = dataclasses.replace(config, input=staged_input)
 
+                active_runner = runner or GradleRunner(
+                    project_dir=staged_android,
+                    offline=config.android.offline,
+                    timeout_seconds=600.0,
+                )
                 result = self._android.stage_and_protect(
                     staged_cfg,
                     allow_production_signing=allow_production_signing,
-                    runner=runner,
+                    runner=active_runner,
                     allow_simulated=allow_simulated,
                     mapping_out=mapping_out,
                     native_symbols_out=native_symbols_out,
+                    already_staged=True,
+                    active_sandbox=sandbox,
                 )
         except SourceImmutabilityError as exc:
             return ProtectionResult(

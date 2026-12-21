@@ -30,8 +30,6 @@ __all__ = [
     "FORBIDDEN_TEST_KEEP_PATTERNS",
     "AdapterError",
     "AndroidPipelineAdapter",
-    "FlutterAndroidAdapter",
-    "ReactNativeAndroidAdapter",
     "ConfigurationInspectionError",
     "FlutterAndroidAdapter",
     "PlatformAdapter",
