@@ -220,6 +220,7 @@ jobs:
           sed -i 's/targetSdkVersion = 37/targetSdkVersion = 36/' "$RN_PROJ/android/build.gradle"
           sed -i 's/ndkVersion = "28.2.13676358"/ndkVersion = "30.0.16248370"/' "$RN_PROJ/android/build.gradle"
           sed -i 's/def enableProguardInReleaseBuilds = false/def enableProguardInReleaseBuilds = true/' "$RN_PROJ/android/app/build.gradle"
+          python -c "from pathlib import Path; p = Path('$RN_PROJ/android/app/build.gradle'); txt = p.read_text(); p.write_text(txt.replace('signingConfig signingConfigs.debug\n            minifyEnabled', 'minifyEnabled'))"
           appshield doctor --project-dir "$RN_PROJ"
 
           keytool -genkeypair -keystore "$VAL_ROOT/test.jks" \
