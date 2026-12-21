@@ -277,9 +277,17 @@ class ReactNativeAndroidAdapter(PlatformAdapter):
                 },
             )
 
-        staging_excludes = list(
+        raw_excludes = list(
             config.input.exclude_patterns or DEFAULT_STAGING_EXCLUDE_PATTERNS
         )
+        # Preserve npm package 'build/' directories inside node_modules/ (e.g. CLI binaries)
+        # while still excluding Android Gradle build outputs.
+        staging_excludes: list[str] = []
+        for pat in raw_excludes:
+            if pat == "**/build/**":
+                staging_excludes.extend(["android/build/**", "android/**/build/**"])
+            else:
+                staging_excludes.append(pat)
         sandbox = SandboxManager(
             source_dir=config.input.project_dir,
             exclude_patterns=staging_excludes,
