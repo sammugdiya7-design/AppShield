@@ -311,6 +311,12 @@ def test_react_native_discovery_and_adapter_validation(
     assert disc.capability_matrix is not None
     assert disc.capability_matrix.framework_logic_protected is False
 
+    (proj / "app.json").write_text(
+        '{"name": "SampleRnApp"}\n', encoding="utf-8"
+    ) if False else None
+    cli_build = proj / "node_modules" / "@react-native-community" / "cli" / "build"
+    cli_build.mkdir(parents=True, exist_ok=True)
+    (cli_build / "bin.js").write_text("console.log('cli');\n", encoding="utf-8")
     adapter = ReactNativeAndroidAdapter()
     insp = adapter.validate_project(proj)
     assert insp.is_supported is True
@@ -325,6 +331,14 @@ def test_react_native_discovery_and_adapter_validation(
     def fake_stage_and_protect(cfg, **kwargs):
         assert (cfg.input.project_dir.parent / "package.json").is_file()
         assert (cfg.input.project_dir.parent / "package-lock.json").is_file()
+        assert (
+            cfg.input.project_dir.parent
+            / "node_modules"
+            / "@react-native-community"
+            / "cli"
+            / "build"
+            / "bin.js"
+        ).is_file()
         from appshield.adapters.base import ProtectionResult
 
         return ProtectionResult(

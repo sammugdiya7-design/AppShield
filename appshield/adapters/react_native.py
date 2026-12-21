@@ -284,9 +284,11 @@ class ReactNativeAndroidAdapter(PlatformAdapter):
         # while still excluding Android Gradle build outputs.
         staging_excludes: list[str] = []
         for pat in raw_excludes:
-            if pat == "**/build/**":
-                staging_excludes.extend(["android/build/**", "android/**/build/**"])
-            else:
+            if pat in ("build/**", "**/build/**"):
+                for scoped in ("android/build/**", "android/**/build/**"):
+                    if scoped not in staging_excludes:
+                        staging_excludes.append(scoped)
+            elif pat not in staging_excludes:
                 staging_excludes.append(pat)
         sandbox = SandboxManager(
             source_dir=config.input.project_dir,
