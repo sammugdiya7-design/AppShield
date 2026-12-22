@@ -19,6 +19,12 @@ AppShield distinguishes **Android host protection** (R8, signing, ZIP alignment,
 | **Flutter 3.44.6 (Dart 3.12.2)** | Windows / Linux KVM | 21 / 25 | 9.1.0 | 9.0.1 | 2.3.20 | **Verified** (APK & AAB `appshield protect`, `bundletool 1.17.2`, API 34 `x86_64` emulator runtime) |
 | **React Native 0.89.1 (Node 24)** | Linux KVM | 21 | 9.4.1 | RN Gradle Plugin | 2.3.21 | **Verified** (APK & AAB `appshield protect`, `bundletool 1.17.2`, API 34 `x86_64` emulator runtime) |
 
+## Required Release Configuration & Limitations
+
+- **React Native**: Set `def enableProguardInReleaseBuilds = true` in `android/app/build.gradle` and remove `signingConfig signingConfigs.debug` from the `release` block so Gradle produces an unsigned release artifact for AppShield signing (since `*.keystore` files are excluded from staging).
+- **Flutter**: Default `dev.flutter.flutter-gradle-plugin` release builds enable R8 automatically; do not set `isMinifyEnabled = false`. Pin `ndkVersion` if the host SDK uses a newer side-by-side NDK revision than `flutter.ndkVersion`.
+- **Dynamic-feature modules (`com.android.dynamic-feature`)**: Classified as **partial / R8-only** when paired with a base `:app` module under centralized root AGP. System B String Vault targets only the base `:app` module to avoid duplicate Vault classes; dynamic-feature DEX splits are not Vault-instrumented. Submodule-local AGP dynamic-feature layouts continue to report `DUPLICATE_VAULT_RISK`.
+
 ## Developer Quick Start
 
 Inspect any native Android, Flutter, or React Native project directory before running `protect`:

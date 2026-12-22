@@ -1,7 +1,7 @@
 # AppShield
 
 [![CI](https://github.com/sammugdiya7-design/AppShield/actions/workflows/ci.yml/badge.svg)](https://github.com/sammugdiya7-design/AppShield/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/sammugdiya7-design/AppShield?include_prereleases)](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0)
+[![Release](https://img.shields.io/github/v/release/sammugdiya7-design/AppShield?include_prereleases)](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.4.0)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
@@ -17,18 +17,19 @@ It is built for Android developers and security engineers who want verifiable R8
 - **Native and JNI hardening**: Discovers CMake and `ndk-build` modules, applies `-fvisibility=hidden`, `--exclude-libs,ALL`, and `--version-script`, retains private unstripped symbols via `--native-symbols-out`, and verifies JNI bindings across R8.
 - **ELF, 16 KB, and integrity checks**: Inspects ELF32/ELF64 headers, `PT_LOAD` and `PT_GNU_RELRO` 16 KB alignment, APK ZIP alignment, and per-ABI native SHA-256 manifests.
 - **Runtime checks, key lifecycle, and ECDSA licensing**: Stages non-destructive debugger, instrumentation, and native-library checks alongside offline ECDSA P-256 license verification (`appshield license inspect`), key lifecycle management (`appshield keys`), a challenge-response authorization service (`appshield/server_auth.py`), and a server-side Google Play Integrity policy interface (`appshield/play_integrity.py`).
+- **Framework-aware Android host support**: Detects Flutter (`3.44.6` verified) and React Native (`0.89.1` verified) projects in `appshield doctor --project-dir` and `appshield protect`, protects the Android host wrapper (R8, signing, alignment, ELF/JNI checks) while preserving plugins, `flutter_assets/`, `node_modules/`, lockfiles, and autolinking, and reports framework scope boundaries explicitly (Dart AOT and JS/Hermes bundles remain out of scope).
 - **Protection profiles and portable verification**: Supports `--profile standard|enhanced|maximum` and exports SHA-256-bound `.evidence.json` bundles (with optional ECDSA P-256 signatures via `--evidence-public-key`) for standalone `appshield verify` runs.
 
 ## Installation
 
-AppShield `0.3.0` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17 (`JAVA_HOME`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+`, and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
+AppShield `0.4.0` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17+ (`JAVA_HOME`; JDK 21 recommended for Flutter `3.44.6` / AGP `9.0+` / React Native `0.89+`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+`, and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
 
-Install from the release wheel (`v0.3.0` release candidate, or published [v0.2.1 GitHub Pre-release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.1) / [v0.2.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) / [v0.1.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0); PyPI is not published yet):
+Install from the release wheel (`v0.4.0` GitHub Pre-release, or previous [v0.3.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.3.0) / [v0.2.1](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.1) / [v0.2.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) / [v0.1.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0); PyPI is not published yet):
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install appshield-0.3.0-py3-none-any.whl
+pip install appshield-0.4.0-py3-none-any.whl
 ```
 
 To check offline Gradle/ASM/bundletool caches or bootstrap them with explicit network authorization and checksum verification:
