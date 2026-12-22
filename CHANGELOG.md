@@ -2,6 +2,26 @@
 
 All notable changes to AppShield are documented in this file.
 
+## [0.5.0] — Hardware and Production Validation (`v0.5.0-dev`)
+
+> **Status**: Development candidate on `v0.5.0-dev` (unreleased locally).
+
+### Added & Changed
+- **System AG (Physical ARM64 Validation Tooling)**:
+  - Added non-destructive `scripts/validate_physical_arm64.sh` and `docs/HARDWARE_VALIDATION.md` runbook (no physical ARM64 device was attached during v0.5.0 development).
+- **System AH (16 KB Page-Size Runtime Validation)**:
+  - Added `scripts/validate_16k_runtime.sh` (verifying `getconf PAGE_SIZE == 16384` and scanning logcat for linker alignment failures) and `.github/workflows/page-size-16k.yml` (configured for Linux KVM API 35 `google_apis_ps16k`; not yet remotely executed).
+- **System AI (Key Lifecycle Extensions)**:
+  - Added `validate_key_registry_integrity` and `assess_android_keystore_readiness` in `appshield/key_lifecycle.py` (never claims hardware-backed StrongBox/Android Keystore without live device attestation).
+- **System AJ (SQLite Authorization Persistence)**:
+  - Added `appshield/auth_store.py` (`SQLiteAuthStore`) with versioned idempotent migrations, WAL mode, atomic single-use challenge consumption, revocations, privacy-redacted audit events, `PRAGMA integrity_check`, and online backup/restore.
+- **System AK (Play Integrity Readiness Diagnostic)**:
+  - Added `PlayIntegrityReadiness` and `check_play_integrity_readiness` in `appshield/play_integrity.py` to report missing external prerequisites without fabricating Google responses.
+- **System AL (Reproducible Benchmarks)**:
+  - Added `appshield/benchmarks.py`, `scripts/run_benchmarks.py`, and `docs/BENCHMARKS.md` measuring host-side microbenchmarks while leaving device/Gradle metrics explicitly marked `NOT_MEASURED`.
+- **Tests & Traceability**:
+  - Added `tests/test_v050_hardware_production.py` and `docs/REQUIREMENTS_TRACEABILITY_V050.md`.
+
 ## [0.4.0] — Framework Compatibility Expansion (`v0.4.0-dev`)
 
 > **Status**: Pre-release `v0.4.0` (verified locally and across CI, Android Runtime Validation, and Framework Integration Validation).

@@ -4,6 +4,7 @@
 
 | Version | Status | Notes |
 |---|---|---|
+| `0.5.0` | Development candidate (`v0.5.0-dev`) | SQLite authorization persistence, key registry integrity validation, Play Integrity readiness helper, physical ARM64 and 16 KB validation scripts/workflow; live hardware/16 KB runtime remains unverified |
 | `0.4.0` | Pre-release | Flutter (`3.44.6`) & React Native (`0.89.1`) Android host support, framework-aware discovery/reporting, dynamic-feature base-module Vault refinement; Dart AOT and JS/Hermes remain out of scope |
 | `0.3.0` | Pre-release | Production authorization policy, Play Integrity server interface, key lifecycle registry (`appshield keys`), and license renewal/inspection |
 | `0.2.1` | Pre-release | Hardened key permissions, evidence trust semantics, bounded ZIP/DEX parsing, clean Python 3.10+ packaging, Linux KVM Android runtime CI |
