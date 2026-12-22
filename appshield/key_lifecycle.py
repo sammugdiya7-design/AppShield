@@ -255,3 +255,68 @@ def assess_hardware_backed_keystore() -> HardwareKeystoreAssessment:
             "(0600 POSIX / Windows ACLs). Hardware-backed host signing remains deferred."
         ),
     )
+
+
+def validate_key_registry_integrity(registry: KeyRegistry) -> list[str]:
+    """Validate structural integrity, rotation lineage, and public-only hygiene.
+
+    Returns a list of error strings; an empty list means the registry passed.
+    """
+    issues: list[str] = []
+    if registry.schema_version != KEY_REGISTRY_SCHEMA_VERSION:
+        issues.append(
+            f"Unsupported schema_version: {registry.schema_version!r} "
+            f"(expected {KEY_REGISTRY_SCHEMA_VERSION!r})."
+        )
+    for map_key, meta in sorted(registry.keys.items()):
+        if meta.key_id != map_key:
+            issues.append(
+                f"Key entry '{map_key}' has mismatched key_id {meta.key_id!r}."
+            )
+        if meta.role not in VALID_KEY_ROLES:
+            issues.append(f"Key '{map_key}' has invalid role {meta.role!r}.")
+        if meta.status not in VALID_KEY_STATUSES:
+            issues.append(f"Key '{map_key}' has invalid status {meta.status!r}.")
+        if meta.rotated_from_key_id is not None:
+            if meta.rotated_from_key_id == meta.key_id:
+                issues.append(f"Key '{map_key}' cannot rotate from itself.")
+            elif meta.rotated_from_key_id not in registry.keys:
+                issues.append(
+                    f"Key '{map_key}' references missing rotated_from_key_id "
+                    f"'{meta.rotated_from_key_id}'."
+                )
+        if meta.status == "revoked" and not (meta.revoked_at_utc or "").strip():
+            issues.append(f"Revoked key '{map_key}' is missing revoked_at_utc.")
+        for field_name, val in (
+            ("owner", meta.owner),
+            ("public_key_path", meta.public_key_path),
+            ("revocation_reason", meta.revocation_reason or ""),
+        ):
+            if "PRIVATE KEY" in val.upper():
+                issues.append(
+                    f"Key '{map_key}' field '{field_name}' contains private-key marker."
+                )
+    return issues
+
+
+def assess_android_keystore_readiness() -> dict[str, Any]:
+    """Honest assessment of Android Keystore and StrongBox support.
+
+    Never claims hardware-backed key protection without live device attestation.
+    """
+    return {
+        "host_platform": f"{platform.system()} {platform.release()}",
+        "android_keystore_attestation_verified": False,
+        "strongbox_verified": False,
+        "status": "REQUIRES_LIVE_DEVICE_ATTESTATION",
+        "required_external_inputs": [
+            "physical_arm64_device_with_tee_or_strongbox",
+            "on_device_key_attestation_certificate_chain",
+            "server_side_attestation_verification",
+        ],
+        "notes": (
+            "Host-side AppShield manages metadata and file-backed ECDSA P-256 keys "
+            "with OS permissions. Hardware-backed Android Keystore / StrongBox "
+            "verification requires executing attestation on a physical device."
+        ),
+    }

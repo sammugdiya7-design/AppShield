@@ -334,3 +334,48 @@ class GooglePlayIntegrityClient:
             now_utc=now_utc,
             is_live_google_verified=True,
         )
+
+
+@dataclass(frozen=True)
+class PlayIntegrityReadiness:
+    """Diagnostic report of external prerequisites for live Play Integrity."""
+
+    ready_for_live_api: bool
+    missing_prerequisites: tuple[str, ...]
+    status: str
+    is_live_google_verified: bool = False
+    notes: str = (
+        "Live Google Play Integrity verification requires external Google Cloud "
+        "and Play Console configuration. Fixture evaluation never proves live "
+        "Google attestation."
+    )
+
+
+def check_play_integrity_readiness(
+    *,
+    access_token_configured: bool = False,
+    google_cloud_project_number: str | None = None,
+    play_console_linked: bool = False,
+    package_name: str | None = None,
+    expected_cert_sha256: str | None = None,
+) -> PlayIntegrityReadiness:
+    """Report which external prerequisites are missing before live API calls."""
+    missing: list[str] = []
+    if not access_token_configured:
+        missing.append("oauth2_or_service_account_token")
+    if not (google_cloud_project_number or "").strip():
+        missing.append("google_cloud_project_number")
+    if not play_console_linked:
+        missing.append("play_console_project_link")
+    if not (package_name or "").strip():
+        missing.append("package_name")
+    norm_cert = (expected_cert_sha256 or "").strip().lower().replace(":", "")
+    if len(norm_cert) != 64:
+        missing.append("expected_cert_sha256")
+    ready = len(missing) == 0
+    return PlayIntegrityReadiness(
+        ready_for_live_api=ready,
+        missing_prerequisites=tuple(missing),
+        status="READY_FOR_LIVE_CHECK" if ready else "MISSING_EXTERNAL_PREREQUISITES",
+        is_live_google_verified=False,
+    )
