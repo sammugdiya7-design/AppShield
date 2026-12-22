@@ -4,7 +4,7 @@ All notable changes to AppShield are documented in this file.
 
 ## [0.4.0] — Framework Compatibility Expansion (`v0.4.0-dev`)
 
-> **Status**: Local release candidate on `v0.4.0-dev` (not yet published; live Flutter/React Native Gradle & emulator runs blocked offline without network dependency acquisition).
+> **Status**: Release candidate on `v0.4.0-dev` (all CI, Android runtime, and Flutter/React Native framework integration workflows passing; unreleased locally).
 
 ### Added & Changed
 - **Systems Z & AA (Flutter & React Native Android Integration)**:

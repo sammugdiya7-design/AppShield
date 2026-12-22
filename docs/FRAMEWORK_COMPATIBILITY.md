@@ -16,8 +16,8 @@ AppShield distinguishes **Android host protection** (R8, signing, ZIP alignment,
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Native Android Baseline** | Windows / Linux KVM | 17 | 8.2 | 8.2.2 | 1.9.22 | **Verified** (APK, AAB, `x86_64` runtime) |
 | **Native Android Modern** | Windows | 17 | 8.9 | 8.7.3 | 2.0.21 | **Verified** (APK, AAB, Compose build, `x86_64` runtime) |
-| **Flutter 3.44.6 (Dart 3.12.2)** | Windows | 25 (JBR) | 9.1.0 | 9.0.1 | 2.3.20 | **Adapter & Discovery Verified**; live offline Gradle build blocked by missing `gradle-9.1.0-all.zip`, `kotlin-dsl:6.2.0`, AGP `9.0.1`, and `io.flutter` Maven cache |
-| **React Native 0.78+** | Windows | 17+ | 8.11.1+ | 8.7+ | 2.0+ | **Adapter & Discovery Verified**; live build blocked without `react-native` npm/Gradle cache |
+| **Flutter 3.44.6 (Dart 3.12.2)** | Windows / Linux KVM | 21 / 25 | 9.1.0 | 9.0.1 | 2.3.20 | **Verified** (APK & AAB `appshield protect`, `bundletool 1.17.2`, API 34 `x86_64` emulator runtime) |
+| **React Native 0.89.1 (Node 24)** | Linux KVM | 21 | 9.4.1 | RN Gradle Plugin | 2.3.21 | **Verified** (APK & AAB `appshield protect`, `bundletool 1.17.2`, API 34 `x86_64` emulator runtime) |
 
 ## Developer Quick Start
 
