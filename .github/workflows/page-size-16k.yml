@@ -163,26 +163,21 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
           disable-linux-hw-accel: false
-          script: |
-            set -euo pipefail
-            DIAG="/tmp/appshield_16k_val/diagnostics.log"
-            echo "=== Runtime kernel page size, ABI, SDK, fingerprint ===" | tee -a "$DIAG"
-            adb shell getconf PAGE_SIZE | tee -a "$DIAG"
-            adb shell getprop ro.product.cpu.abi | tee -a "$DIAG"
-            adb shell getprop ro.build.version.sdk | tee -a "$DIAG"
-            adb shell getprop ro.build.fingerprint | tee -a "$DIAG"
-            echo "=== Validate protected APK on 16 KB runtime ===" | tee -a "$DIAG"
-            bash scripts/validate_16k_runtime.sh \
-              /tmp/appshield_16k_val/out_native_apk/Native16KCI-release-protected.apk \
-              com.appshield.nativefixture \
-              .MainActivity 2>&1 | tee -a "$DIAG"
-            echo "=== Validate AAB-derived universal APK on 16 KB runtime ===" | tee -a "$DIAG"
-            bash scripts/validate_16k_runtime.sh \
-              /tmp/appshield_16k_val/out_native_aab/universal.apk \
-              com.appshield.nativefixture \
-              .MainActivity 2>&1 | tee -a "$DIAG"
-            echo "=== Verify fixture source-tree immutability ===" | tee -a "$DIAG"
-            git diff --exit-code tests/fixtures/
+          script: bash scripts/ci_16k_smoke.sh
+
+      - name: Write 16 KB diagnostics to job summary
+        if: always()
+        run: |
+          if [ -f /tmp/appshield_16k_val/diagnostics.log ]; then
+            {
+              echo "### 16 KB Page-Size Runtime Diagnostics"
+              echo '```text'
+              cat /tmp/appshield_16k_val/diagnostics.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### 16 KB Page-Size Runtime Diagnostics: diagnostics.log not found" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload 16 KB diagnostics artifact
         if: always()
