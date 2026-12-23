@@ -40,15 +40,17 @@ jobs:
       - name: Bootstrap ASM, Gradle, and bundletool caches
         run: python scripts/bootstrap_deps.py --authorize-network
 
-      - name: Install Android SDK 34/35, Build-Tools 34.0.0, NDK 30.0.16248370, CMake 3.22.1
+      - name: Install Android SDK 34/35, Build-Tools 34.0.0/35.0.0, NDK 30.0.16248370, CMake 3.22.1
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
             "platforms;android-35" \
+            "build-tools;35.0.0" \
             "ndk;30.0.16248370" \
             "cmake;3.22.1"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed
 
       - name: Grant restricted KVM access
         run: |
@@ -59,14 +61,24 @@ jobs:
           fi
           ls -l /dev/kvm
 
-      - name: Build protected native JNI fixture APK and AAB
+      - name: Build protected native JNI fixture APK and AAB (16 KB aligned)
         env:
           APPSHIELD_KS_PASS: testpass123
           APPSHIELD_KEY_PASS: testpass123
         run: |
+          set -euo pipefail
           export PATH="$HOME/.gradle/gradle-8.2/bin:$PATH"
           VAL_ROOT="/tmp/appshield_16k_val"
           rm -rf "$VAL_ROOT" && mkdir -p "$VAL_ROOT"
+          DIAG="$VAL_ROOT/diagnostics.log"
+          : > "$DIAG"
+
+          # Stage a disposable copy of the legacy fixture and apply explicit
+          # 16 KB linker alignment while preserving tests/fixtures/ untouched.
+          cp -r tests/fixtures/native_jni_sample "$VAL_ROOT/native_jni_16k"
+          printf '\ntarget_link_options(appshield_native_sample PRIVATE "-Wl,-z,max-page-size=16384")\n' \
+            >> "$VAL_ROOT/native_jni_16k/app/src/main/cpp/CMakeLists.txt"
+
           keytool -genkeypair -keystore "$VAL_ROOT/test.jks" \
             -storepass "$APPSHIELD_KS_PASS" -keypass "$APPSHIELD_KEY_PASS" \
             -alias testkey -keyalg RSA -keysize 2048 -validity 365 \
@@ -76,7 +88,7 @@ jobs:
           from pathlib import Path
           val = Path("/tmp/appshield_16k_val")
           ks = str(val / "test.jks")
-          fixture = str(Path("tests/fixtures/native_jni_sample").resolve())
+          fixture = str(val / "native_jni_16k")
           for fmt, task, out_name in [
               ("apk", "assembleRelease", "out_native_apk"),
               ("aab", "bundleRelease", "out_native_aab"),
@@ -127,10 +139,19 @@ jobs:
             --key-pass="pass:$APPSHIELD_KEY_PASS" \
             --overwrite
           unzip -o "$VAL_ROOT/native_universal.apks" universal.apk -d "$VAL_ROOT/out_native_aab"
+
+          echo "=== Static 16 KB alignment & hashes ===" | tee -a "$DIAG"
+          ZIPALIGN="$ANDROID_HOME/build-tools/35.0.0/zipalign"
+          "$ZIPALIGN" -c -P 16 -v 4 "$VAL_ROOT/out_native_apk/Native16KCI-release-protected.apk" | tee -a "$DIAG" || true
+          "$ZIPALIGN" -c -P 16 -v 4 "$VAL_ROOT/out_native_aab/universal.apk" | tee -a "$DIAG" || true
           sha256sum \
             "$VAL_ROOT/out_native_apk/Native16KCI-release-protected.apk" \
             "$VAL_ROOT/out_native_aab/Native16KCI-release-protected.aab" \
-            "$VAL_ROOT/out_native_aab/universal.apk"
+            "$VAL_ROOT/out_native_aab/universal.apk" | tee -a "$DIAG"
+          ls -lh \
+            "$VAL_ROOT/out_native_apk/Native16KCI-release-protected.apk" \
+            "$VAL_ROOT/out_native_aab/Native16KCI-release-protected.aab" \
+            "$VAL_ROOT/out_native_aab/universal.apk" | tee -a "$DIAG"
 
       - name: Run protected native APK and AAB universal APK on 16 KB page-size emulator
         uses: reactivecircus/android-emulator-runner@v2
@@ -144,20 +165,29 @@ jobs:
           disable-linux-hw-accel: false
           script: |
             set -euo pipefail
-            echo "=== Runtime kernel page size and ABI ==="
-            adb shell getconf PAGE_SIZE
-            adb shell getprop ro.product.cpu.abi
-            adb shell getprop ro.build.version.sdk
-            echo "=== Validate protected APK on 16 KB runtime ==="
+            DIAG="/tmp/appshield_16k_val/diagnostics.log"
+            echo "=== Runtime kernel page size, ABI, SDK, fingerprint ===" | tee -a "$DIAG"
+            adb shell getconf PAGE_SIZE | tee -a "$DIAG"
+            adb shell getprop ro.product.cpu.abi | tee -a "$DIAG"
+            adb shell getprop ro.build.version.sdk | tee -a "$DIAG"
+            adb shell getprop ro.build.fingerprint | tee -a "$DIAG"
+            echo "=== Validate protected APK on 16 KB runtime ===" | tee -a "$DIAG"
             bash scripts/validate_16k_runtime.sh \
               /tmp/appshield_16k_val/out_native_apk/Native16KCI-release-protected.apk \
               com.appshield.nativefixture \
-              .MainActivity
-            echo "=== Validate AAB-derived universal APK on 16 KB runtime ==="
+              .MainActivity 2>&1 | tee -a "$DIAG"
+            echo "=== Validate AAB-derived universal APK on 16 KB runtime ===" | tee -a "$DIAG"
             bash scripts/validate_16k_runtime.sh \
               /tmp/appshield_16k_val/out_native_aab/universal.apk \
               com.appshield.nativefixture \
-              .MainActivity
-            echo "=== Verify fixture source-tree immutability ==="
+              .MainActivity 2>&1 | tee -a "$DIAG"
+            echo "=== Verify fixture source-tree immutability ===" | tee -a "$DIAG"
             git diff --exit-code tests/fixtures/
-            rm -rf /tmp/appshield_16k_val
+
+      - name: Upload 16 KB diagnostics artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: page-size-16k-diagnostics
+          path: /tmp/appshield_16k_val/diagnostics.log
+          if-no-files-found: warn

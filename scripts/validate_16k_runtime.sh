@@ -68,8 +68,12 @@ sleep 3
 PID="$("${ADB[@]}" shell pidof "$PACKAGE_NAME" | tr -d '\r' || true)"
 if [[ -z "$PID" ]]; then
   echo "FAIL: Application exited after launch on 16 KB runtime." >&2
+  "${ADB[@]}" logcat -d | tail -n 80 >&2 || true
   exit 1
 fi
+echo "PID: $PID"
+echo "TOTAL_TIME: $(echo "$START_OUTPUT" | grep -E 'TotalTime:' || true)"
+echo "TOTAL_PSS: $("${ADB[@]}" shell dumpsys meminfo "$PACKAGE_NAME" | grep -E 'TOTAL PSS:|TOTAL:' | head -n 1 | tr -d '\r' || true)"
 
 echo "[3/4] Force-stop and restart"
 "${ADB[@]}" shell am force-stop "$PACKAGE_NAME"
