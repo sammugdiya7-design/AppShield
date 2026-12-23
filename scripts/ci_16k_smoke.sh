@@ -12,6 +12,24 @@ log_diag() {
   echo "$@" | tee -a "$DIAG"
 }
 
+check_app_errors() {
+  local label="$1"
+  local pid="$2"
+  local log_dump
+  log_dump="$(adb logcat -d | tr -d '\r')"
+
+  # Scope linker and crash checks to our app package, native library, or PID
+  # so unrelated preinstalled system apps (e.g., Velvet/AiAi) do not cause
+  # false positives.
+  local app_errors
+  app_errors="$(echo "$log_dump" | grep -E "FATAL EXCEPTION|dlopen failed|not 16 KB" | grep -E "${PKG}|libappshield_native_sample|Process: ${PKG}| ${pid} " || true)"
+  if [[ -n "$app_errors" ]]; then
+    log_diag "FAIL: ${label} encountered fatal/linker error:"
+    log_diag "$app_errors"
+    exit 1
+  fi
+}
+
 run_jni_and_runtime_check() {
   local label="$1"
   local apk_path="$2"
@@ -34,11 +52,8 @@ run_jni_and_runtime_check() {
   local jni_log
   jni_log="$(adb logcat -d -s APPSHIELD_NAT:I AndroidRuntime:E | tr -d '\r')"
   log_diag "$jni_log"
-  echo "$jni_log" | grep -q "JNI_RESULT="
-  if echo "$jni_log" | grep -qE "FATAL EXCEPTION|dlopen failed|not 16 KB"; then
-    log_diag "FAIL: ${label} encountered fatal/linker error on 16 KB runtime."
-    exit 1
-  fi
+  echo "$jni_log" | grep -q "JNI_RESULT=NATIVE_JNI_OK:49"
+  check_app_errors "${label}_COLD" "$pid1"
 
   log_diag "${label}_TOTAL_TIME=$(echo "$launch_out" | grep -E 'TotalTime:' || true)"
   log_diag "${label}_TOTAL_PSS=$(adb shell dumpsys meminfo "$PKG" | grep -E 'TOTAL PSS:|TOTAL:' | head -n 1 | tr -d '\r' || true)"
@@ -55,14 +70,7 @@ run_jni_and_runtime_check() {
   pid2="$(adb shell pidof "$PKG" | tr -d '\r' || true)"
   log_diag "${label}_PID2=${pid2}"
   test -n "$pid2"
-
-  local crash_logs
-  crash_logs="$(adb logcat -d | grep -E "FATAL EXCEPTION|dlopen failed|not 16 KB" || true)"
-  if [[ -n "$crash_logs" ]]; then
-    log_diag "FAIL: ${label} crash/linker error after restart:"
-    log_diag "$crash_logs"
-    exit 1
-  fi
+  check_app_errors "${label}_RESTART" "$pid2"
 
   adb uninstall "$PKG" >/dev/null 2>&1 || true
   log_diag "PASS: ${label} verified on 16 KB runtime."
