@@ -98,7 +98,7 @@ def run_local_microbenchmarks(iterations: int = 25) -> list[BenchmarkSummary]:
                 owner="bench-owner",
                 status="active",
                 created_at_utc="2026-01-01T00:00:00Z",
-                public_key_path="/tmp/pub.pem",  # nosec B108
+                public_key_path="synthetic://keys/pub.pem",
             )
         }
     )

@@ -3,11 +3,9 @@ name: 16 KB Page-Size Runtime Validation
 on:
   workflow_dispatch:
   push:
-    branches: [ "master" ]
-    paths:
-      - "appshield/native_*.py"
-      - "scripts/validate_16k_runtime.sh"
-      - ".github/workflows/page-size-16k.yml"
+    branches: [ "master", "v0.5.0-dev" ]
+  pull_request:
+    branches: [ "master", "v0.5.0-dev" ]
 
 permissions:
   contents: read
@@ -42,7 +40,7 @@ jobs:
       - name: Bootstrap ASM, Gradle, and bundletool caches
         run: python scripts/bootstrap_deps.py --authorize-network
 
-      - name: Install Android SDK 35, NDK 30.0.16248370, CMake 3.22.1
+      - name: Install Android SDK 34/35, Build-Tools 34.0.0, NDK 30.0.16248370, CMake 3.22.1
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
@@ -61,14 +59,14 @@ jobs:
           fi
           ls -l /dev/kvm
 
-      - name: Build protected native JNI fixture APK
+      - name: Build protected native JNI fixture APK and AAB
         env:
           APPSHIELD_KS_PASS: testpass123
           APPSHIELD_KEY_PASS: testpass123
         run: |
           export PATH="$HOME/.gradle/gradle-8.2/bin:$PATH"
           VAL_ROOT="/tmp/appshield_16k_val"
-          mkdir -p "$VAL_ROOT"
+          rm -rf "$VAL_ROOT" && mkdir -p "$VAL_ROOT"
           keytool -genkeypair -keystore "$VAL_ROOT/test.jks" \
             -storepass "$APPSHIELD_KS_PASS" -keypass "$APPSHIELD_KEY_PASS" \
             -alias testkey -keyalg RSA -keysize 2048 -validity 365 \
@@ -77,40 +75,64 @@ jobs:
           import json
           from pathlib import Path
           val = Path("/tmp/appshield_16k_val")
-          (val / "native_apk.json").write_text(json.dumps({
-              "version": "1.0",
-              "project_name": "Native16KCI",
-              "platform": "android",
-              "input": {
-                  "project_dir": str(Path("tests/fixtures/native_jni_sample").resolve()),
-                  "verify_source_immutability": True,
-              },
-              "output": {"dir": str(val / "out_native_apk"), "overwrite_existing": True},
-              "android": {
-                  "project_type": "gradle",
-                  "build_variant": "release",
-                  "gradle_task": "assembleRelease",
-                  "artifact_format": "apk",
-                  "offline": True,
-                  "signing": {
-                      "enabled": True,
-                      "is_production": False,
-                      "keystore_path": str(val / "test.jks"),
-                      "key_alias": "testkey",
-                      "keystore_password_env": "APPSHIELD_KS_PASS",
-                      "key_password_env": "APPSHIELD_KEY_PASS",
+          ks = str(val / "test.jks")
+          fixture = str(Path("tests/fixtures/native_jni_sample").resolve())
+          for fmt, task, out_name in [
+              ("apk", "assembleRelease", "out_native_apk"),
+              ("aab", "bundleRelease", "out_native_aab"),
+          ]:
+              (val / f"native_{fmt}.json").write_text(json.dumps({
+                  "version": "1.0",
+                  "project_name": "Native16KCI",
+                  "platform": "android",
+                  "input": {"project_dir": fixture, "verify_source_immutability": True},
+                  "output": {"dir": str(val / out_name), "overwrite_existing": True},
+                  "android": {
+                      "project_type": "gradle",
+                      "build_variant": "release",
+                      "gradle_task": task,
+                      "artifact_format": fmt,
+                      "offline": True,
+                      "signing": {
+                          "enabled": True,
+                          "is_production": False,
+                          "keystore_path": ks,
+                          "key_alias": "testkey",
+                          "keystore_password_env": "APPSHIELD_KS_PASS",
+                          "key_password_env": "APPSHIELD_KEY_PASS",
+                      },
                   },
-              },
-              "data_protection": {"enabled": True, "selection_mode": "all_app_classes"},
-              "native_protection": {"enabled": True, "mode": "protect"},
-          }, indent=2), encoding="utf-8")
+                  "data_protection": {"enabled": True, "selection_mode": "all_app_classes"},
+                  "native_protection": {"enabled": True, "mode": "protect"},
+              }, indent=2), encoding="utf-8")
           PY
           appshield protect -c "$VAL_ROOT/native_apk.json" \
             --allow-network-dependencies \
-            --mapping-out "$VAL_ROOT/mapping.txt" \
-            --native-symbols-out "$VAL_ROOT/native_syms"
+            --mapping-out "$VAL_ROOT/apk_mapping.txt" \
+            --native-symbols-out "$VAL_ROOT/apk_native_syms"
 
-      - name: Run protected native APK on 16 KB page-size emulator
+          appshield protect -c "$VAL_ROOT/native_aab.json" \
+            --mapping-out "$VAL_ROOT/aab_mapping.txt" \
+            --native-symbols-out "$VAL_ROOT/aab_native_syms"
+
+          BT_JAR="$HOME/.appshield_cache/bundletool/bundletool-all-1.17.2.jar"
+          java -jar "$BT_JAR" validate --bundle="$VAL_ROOT/out_native_aab/Native16KCI-release-protected.aab"
+          java -jar "$BT_JAR" build-apks \
+            --bundle="$VAL_ROOT/out_native_aab/Native16KCI-release-protected.aab" \
+            --output="$VAL_ROOT/native_universal.apks" \
+            --mode=universal \
+            --ks="$VAL_ROOT/test.jks" \
+            --ks-pass="pass:$APPSHIELD_KS_PASS" \
+            --ks-key-alias="testkey" \
+            --key-pass="pass:$APPSHIELD_KEY_PASS" \
+            --overwrite
+          unzip -o "$VAL_ROOT/native_universal.apks" universal.apk -d "$VAL_ROOT/out_native_aab"
+          sha256sum \
+            "$VAL_ROOT/out_native_apk/Native16KCI-release-protected.apk" \
+            "$VAL_ROOT/out_native_aab/Native16KCI-release-protected.aab" \
+            "$VAL_ROOT/out_native_aab/universal.apk"
+
+      - name: Run protected native APK and AAB universal APK on 16 KB page-size emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -121,7 +143,21 @@ jobs:
           disable-animations: true
           disable-linux-hw-accel: false
           script: |
+            set -euo pipefail
+            echo "=== Runtime kernel page size and ABI ==="
+            adb shell getconf PAGE_SIZE
+            adb shell getprop ro.product.cpu.abi
+            adb shell getprop ro.build.version.sdk
+            echo "=== Validate protected APK on 16 KB runtime ==="
             bash scripts/validate_16k_runtime.sh \
               /tmp/appshield_16k_val/out_native_apk/Native16KCI-release-protected.apk \
-              com.example.nativejni \
+              com.appshield.nativefixture \
               .MainActivity
+            echo "=== Validate AAB-derived universal APK on 16 KB runtime ==="
+            bash scripts/validate_16k_runtime.sh \
+              /tmp/appshield_16k_val/out_native_aab/universal.apk \
+              com.appshield.nativefixture \
+              .MainActivity
+            echo "=== Verify fixture source-tree immutability ==="
+            git diff --exit-code tests/fixtures/
+            rm -rf /tmp/appshield_16k_val

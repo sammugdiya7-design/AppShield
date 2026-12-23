@@ -8,6 +8,14 @@
 uv run python scripts/run_benchmarks.py --iterations 25 --out dist/benchmarks.json
 ```
 
+## Host-Side Microbenchmarks (Measured in v0.5.0)
+
+| Benchmark | Count | Min | Median | Max | Unit | Status |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| `key_registry_integrity_check` | 25 | 0.0080 | 0.0114 | 0.0168 | ms | MEASURED |
+| `play_integrity_payload_eval` | 25 | 0.0419 | 0.0660 | 0.0914 | ms | MEASURED |
+| `sqlite_auth_challenge_roundtrip` | 25 | 7.3305 | 7.8701 | 10.3108 | ms | MEASURED |
+
 ## Measured vs. Unmeasured Metrics
 
 | Metric | Status | Notes |

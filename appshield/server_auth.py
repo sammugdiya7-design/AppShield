@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from appshield.auth_store import SQLiteAuthStore
 from appshield.licensing import (
     LICENSE_ALGORITHM,
     LicensingError,
@@ -200,6 +201,7 @@ class ServerAuthorizationService:
         default_factory=PlayIntegrityPolicy
     )
     policy: AuthorizationPolicy = field(default_factory=AuthorizationPolicy)
+    store: SQLiteAuthStore | None = None
     _challenges: dict[str, ChallengeRecord] = field(default_factory=dict)
     _audit_events: list[dict[str, Any]] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -212,11 +214,45 @@ class ServerAuthorizationService:
             self.server_public_key_b64
         )
         self._key_id = compute_public_key_id(self.server_public_key_b64)
+        if self.store is not None:
+            self._hydrate_from_store()
+
+    def _hydrate_from_store(self) -> None:
+        """Load persisted entitlements from the configured SQLiteAuthStore."""
+        if self.store is None:
+            return
+        for item in self.store.list_entitlements():
+            expires_dt = datetime.fromisoformat(
+                str(item["expires_at_utc"]).replace("Z", "+00:00")
+            ).astimezone(timezone.utc)
+            rec = EntitlementRecord(
+                license_id=str(item["entitlement_id"]),
+                package_name=str(item["package_name"]),
+                expected_cert_sha256=str(item["cert_sha256"]),
+                expires_at_utc=expires_dt,
+                features=tuple(str(f) for f in item["features"]),
+                revoked=bool(item["revoked"]),
+            )
+            self.entitlements[rec.license_id] = rec
+
+    def _persist_entitlement(self, record: EntitlementRecord) -> None:
+        if self.store is None:
+            return
+        self.store.upsert_entitlement(
+            entitlement_id=record.license_id,
+            package_name=record.package_name,
+            cert_sha256=record.expected_cert_sha256,
+            features=list(record.features),
+            expires_at_utc=record.expires_at_utc.astimezone(timezone.utc).isoformat(),
+            revoked=record.revoked,
+            revocation_reason="revoked" if record.revoked else None,
+        )
 
     def register_entitlement(self, record: EntitlementRecord) -> None:
         """Register or update a server-side entitlement record."""
         with self._lock:
             self.entitlements[record.license_id] = record
+            self._persist_entitlement(record)
 
     def revoke_license(self, license_id: str) -> bool:
         """Mark a license revoked on the server and bump its revocation epoch."""
@@ -226,6 +262,13 @@ class ServerAuthorizationService:
                 return False
             rec.revoked = True
             rec.revocation_epoch += 1
+            self._persist_entitlement(rec)
+            if self.store is not None:
+                self.store.record_revocation(
+                    subject_id=license_id,
+                    subject_type="license",
+                    reason="revoked",
+                )
             return True
 
     def unrevoke_license(self, license_id: str) -> bool:
@@ -236,6 +279,7 @@ class ServerAuthorizationService:
                 return False
             rec.revoked = False
             rec.revocation_epoch += 1
+            self._persist_entitlement(rec)
             return True
 
     def renew_entitlement(
@@ -253,6 +297,7 @@ class ServerAuthorizationService:
             rec.expires_at_utc = new_expires_at_utc.astimezone(timezone.utc)
             if features is not None:
                 rec.features = features
+            self._persist_entitlement(rec)
             return True
 
     def get_entitlement(self, license_id: str) -> EntitlementRecord | None:
@@ -274,6 +319,7 @@ class ServerAuthorizationService:
             "play_integrity_verifier_configured": self.play_integrity_verifier
             is not None,
             "entitlements_count": len(self.entitlements),
+            "persistence_mode": "sqlite" if self.store is not None else "in_memory",
         }
 
     def audit_events(self) -> list[dict[str, Any]]:
@@ -301,6 +347,13 @@ class ServerAuthorizationService:
             self._audit_events.append(event)
             if len(self._audit_events) > 1000:
                 del self._audit_events[: len(self._audit_events) - 1000]
+            if self.store is not None:
+                self.store.append_audit_event(
+                    event_type="authorize",
+                    subject_prefix=license_id,
+                    outcome=decision,
+                    reason_code=reason_code,
+                )
 
     def issue_challenge(self, now_utc: datetime | None = None) -> dict[str, Any]:
         """Issue a fresh single-use cryptographic challenge nonce."""
@@ -323,6 +376,12 @@ class ServerAuthorizationService:
                 expires_at=expires,
                 consumed=False,
             )
+            if self.store is not None:
+                self.store.store_challenge(
+                    nonce=nonce,
+                    package_name="*",
+                    expires_at_utc=expires.isoformat(),
+                )
         return {
             "schema_version": SERVER_AUTH_SCHEMA_VERSION,
             "nonce": nonce,
@@ -400,9 +459,13 @@ class ServerAuthorizationService:
                 now=now,
             )
 
-        with self._lock:
-            challenge = self._challenges.get(nonce)
-            if challenge is None or challenge.consumed or challenge.expires_at <= now:
+        if self.store is not None:
+            consumed_ok, _ = self.store.consume_challenge(
+                nonce=nonce,
+                package_name="*",
+                now_utc=now,
+            )
+            if not consumed_ok:
                 return 403, self._build_signed_decision(
                     decision="DENIED",
                     reason_code="REPLAY_OR_EXPIRED_NONCE",
@@ -413,9 +476,29 @@ class ServerAuthorizationService:
                     revocation_epoch=0,
                     now=now,
                 )
-            # Single-use: consume immediately before evaluation
-            challenge.consumed = True
-            record = self.entitlements.get(license_id)
+            with self._lock:
+                record = self.entitlements.get(license_id)
+        else:
+            with self._lock:
+                challenge = self._challenges.get(nonce)
+                if (
+                    challenge is None
+                    or challenge.consumed
+                    or challenge.expires_at <= now
+                ):
+                    return 403, self._build_signed_decision(
+                        decision="DENIED",
+                        reason_code="REPLAY_OR_EXPIRED_NONCE",
+                        nonce=nonce,
+                        license_id=license_id,
+                        package_name=package_name,
+                        entitlements=(),
+                        revocation_epoch=0,
+                        now=now,
+                    )
+                # Single-use: consume immediately before evaluation
+                challenge.consumed = True
+                record = self.entitlements.get(license_id)
 
         if record is None:
             return 403, self._build_signed_decision(

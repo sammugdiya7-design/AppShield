@@ -2,9 +2,9 @@ name: Android Runtime Validation
 
 on:
   push:
-    branches: [ "master", "v0.4.0-dev" ]
+    branches: [ "master", "v0.5.0-dev" ]
   pull_request:
-    branches: [ "master", "v0.4.0-dev" ]
+    branches: [ "master", "v0.5.0-dev" ]
   workflow_dispatch:
 
 permissions:

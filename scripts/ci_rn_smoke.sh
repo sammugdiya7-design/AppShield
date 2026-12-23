@@ -17,6 +17,9 @@ verify_app() {
   echo "${label}_PID1=$PID1"
   test -n "$PID1"
   adb shell dumpsys activity activities | grep -q "$PKG"
+  echo "${label}_PAGE_SIZE=$(adb shell getconf PAGE_SIZE | tr -d '\r')"
+  echo "${label}_TOTAL_TIME=$(echo "$LAUNCH_OUT" | grep -E 'TotalTime:' | tr -d '\r' || true)"
+  echo "${label}_TOTAL_PSS=$(adb shell dumpsys meminfo "$PKG" | grep -E 'TOTAL PSS:|TOTAL:' | head -n 1 | tr -d '\r' || true)"
 
   # Representative UI interaction
   adb shell input keyevent KEYCODE_TAB || true

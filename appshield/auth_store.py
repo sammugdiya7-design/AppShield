@@ -93,7 +93,7 @@ class SQLiteAuthStore:
         with self._lock:
             self._conn.close()
 
-    def __enter__(self) -> SQLiteAuthStore:  # noqa: PYI034
+    def __enter__(self) -> SQLiteAuthStore:  # noqa: PYI034 - typing.Self needs 3.11+
         return self
 
     def __exit__(self, *args: object) -> None:
@@ -195,6 +195,26 @@ class SQLiteAuthStore:
                 "revocation_reason": row["revocation_reason"],
                 "updated_at_utc": str(row["updated_at_utc"]),
             }
+
+    def list_entitlements(self) -> list[dict[str, Any]]:
+        """Return all persisted entitlement records ordered by entitlement_id."""
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT * FROM entitlements ORDER BY entitlement_id ASC"
+            )
+            return [
+                {
+                    "entitlement_id": str(row["entitlement_id"]),
+                    "package_name": str(row["package_name"]),
+                    "cert_sha256": str(row["cert_sha256"]),
+                    "features": json.loads(str(row["features_json"])),
+                    "expires_at_utc": str(row["expires_at_utc"]),
+                    "revoked": bool(row["revoked"]),
+                    "revocation_reason": row["revocation_reason"],
+                    "updated_at_utc": str(row["updated_at_utc"]),
+                }
+                for row in cur.fetchall()
+            ]
 
     def set_entitlement_revoked(
         self,

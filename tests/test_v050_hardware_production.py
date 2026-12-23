@@ -21,7 +21,13 @@ from appshield.key_lifecycle import (
     assess_android_keystore_readiness,
     validate_key_registry_integrity,
 )
+from appshield.licensing import (
+    generate_ecdsa_keypair,
+    normalize_private_key_b64,
+    normalize_public_key_b64,
+)
 from appshield.play_integrity import check_play_integrity_readiness
+from appshield.server_auth import EntitlementRecord, ServerAuthorizationService
 
 
 @pytest.mark.unit
@@ -136,6 +142,90 @@ class TestSQLiteAuthStore:
 
         with pytest.raises(AuthStoreError):
             SQLiteAuthStore.restore_from(tmp_path / "missing.sqlite3", tmp_path / "x")
+
+    def test_server_authorization_service_sqlite_restart_and_persistence(
+        self, tmp_path: Path
+    ) -> None:
+        db = tmp_path / "srv_auth.sqlite3"
+        priv_path = tmp_path / "srv_priv.pem"
+        pub_path = tmp_path / "srv_pub.pem"
+        generate_ecdsa_keypair(priv_path, pub_path)
+        priv_b64 = normalize_private_key_b64(priv_path.read_text(encoding="utf-8"))
+        pub_b64 = normalize_public_key_b64(pub_path.read_text(encoding="utf-8"))
+        cert = "c" * 64
+        expires = datetime.now(timezone.utc) + timedelta(days=7)
+
+        with SQLiteAuthStore(db) as store1:
+            svc1 = ServerAuthorizationService(
+                server_private_key_b64=priv_b64,
+                server_public_key_b64=pub_b64,
+                store=store1,
+            )
+            ready, details = svc1.readiness_status()
+            assert ready is True
+            assert details["persistence_mode"] == "sqlite"
+
+            svc1.register_entitlement(
+                EntitlementRecord(
+                    license_id="lic-sqlite-1",
+                    package_name="com.example.sqlite",
+                    expected_cert_sha256=cert,
+                    expires_at_utc=expires,
+                    features=("core", "pro"),
+                )
+            )
+            ch = svc1.issue_challenge()
+            code, _ = svc1.authorize(
+                {
+                    "nonce": ch["nonce"],
+                    "license_id": "lic-sqlite-1",
+                    "package_name": "com.example.sqlite",
+                    "signing_cert_sha256": cert,
+                }
+            )
+            assert code == 200
+
+        # Simulate full service restart with a fresh SQLiteAuthStore handle.
+        with SQLiteAuthStore(db) as store2:
+            svc2 = ServerAuthorizationService(
+                server_private_key_b64=priv_b64,
+                server_public_key_b64=pub_b64,
+                store=store2,
+            )
+            hydrated = svc2.get_entitlement("lic-sqlite-1")
+            assert hydrated is not None
+            assert hydrated.features == ("core", "pro")
+            assert hydrated.revoked is False
+
+            # Consumed nonce must stay rejected after restart.
+            replay_code, _ = svc2.authorize(
+                {
+                    "nonce": ch["nonce"],
+                    "license_id": "lic-sqlite-1",
+                    "package_name": "com.example.sqlite",
+                    "signing_cert_sha256": cert,
+                }
+            )
+            assert replay_code == 403
+
+            # Renewal and revocation must persist across restart.
+            new_exp = datetime.now(timezone.utc) + timedelta(days=30)
+            assert svc2.renew_entitlement(
+                "lic-sqlite-1", new_expires_at_utc=new_exp, features=("enterprise",)
+            )
+            assert svc2.revoke_license("lic-sqlite-1")
+            assert len(store2.list_audit_events()) >= 1
+
+        with SQLiteAuthStore(db) as store3:
+            svc3 = ServerAuthorizationService(
+                server_private_key_b64=priv_b64,
+                server_public_key_b64=pub_b64,
+                store=store3,
+            )
+            reloaded = svc3.get_entitlement("lic-sqlite-1")
+            assert reloaded is not None
+            assert reloaded.features == ("enterprise",)
+            assert reloaded.revoked is True
 
 
 @pytest.mark.unit
