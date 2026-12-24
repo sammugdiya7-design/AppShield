@@ -27,9 +27,18 @@ uv run python scripts/run_benchmarks.py --iterations 25 --out dist/benchmarks.js
 | Restart `TotalTime` (APK) | `1543 ms` | After `am force-stop`, `WaitTime: 1598 ms` |
 | `TOTAL PSS` / `TOTAL RSS` (APK) | `18856 KB` / `141728 KB` | Measured via `dumpsys meminfo com.appshield.nativefixture` |
 
-## Comparative CI Benchmarks
+## Comparative CI Benchmarks (Measured, Run `51502892009`, `ubuntu-latest`, 3 runs)
 
-`.github/workflows/benchmarks.yml` executes 3-iteration original-vs-protected release build comparisons (APK size, cached build duration, `appshield protect` duration, `appshield verify` duration) for `sample_android_gradle_project` (Java) and `native_jni_sample` (Native JNI) on `ubuntu-latest`.
+| Fixture | Orig APK (B) | Prot APK (B) | Delta | Orig Cached Build Median (ms) | Protect Median (ms) | Verify Median (ms) | Verify Exit Codes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `java_sample` | `3,119` | `12,792` | `+9,673 B` (`+310.13%`) | `6,578.33` | `18,531.18` | `280.99` | `[0, 0, 0]` |
+| `native_jni` | `322,998` | `139,943` | `-183,055 B` (`-56.67%`) | `7,078.73` | `20,102.37` | `302.02` | `[1, 1, 1]` |
+
+Raw runs:
+- `java_sample`: `orig_cached_build_ms=[9171.97, 6578.33, 6549.95]`, `appshield_protect_ms=[18587.46, 18531.18, 17513.35]`, `appshield_verify_ms=[282.59, 280.99, 275.85]`
+- `native_jni`: `orig_cached_build_ms=[9156.87, 7078.73, 6811.65]`, `appshield_protect_ms=[20102.37, 19740.29, 20572.05]`, `appshield_verify_ms=[302.02, 296.14, 306.21]`
+
+Note: `java_sample` grows because the System B AES-256-GCM String Vault runtime adds ~9.7 KB to a minimal 3.1 KB fixture. `native_jni` shrinks by 56.67% because native protection applies symbol stripping, `-fvisibility=hidden`, and `-Wl,--exclude-libs,ALL`.
 
 ## Measured vs. Unmeasured Metrics
 
