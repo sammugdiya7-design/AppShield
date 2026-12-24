@@ -332,3 +332,86 @@ class TestBenchmarksV050:
         assert "key_registry_integrity_check" in names
         with pytest.raises(ValueError):
             run_local_microbenchmarks(iterations=0)
+
+
+@pytest.mark.unit
+class TestArm6416kAlignmentRegression:
+    def test_16k_compliance_rejects_arm64_8k_offset_when_x86_64_is_16k_aligned(
+        self, tmp_path: Path
+    ) -> None:
+        """Regression test matching the DIAG_2 universal.apk finding:
+        arm64-v8a at 8192 (0x2000, NOT 16 KB aligned) while x86_64 is at 65536 (0x10000).
+        """
+        import struct
+        import zipfile
+
+        from appshield.native_page_size import evaluate_16k_compliance
+
+        def _minimal_elf64_16k(e_machine: int) -> bytes:
+            # 64-byte ELF64 header + 2 * 56-byte program headers (PT_LOAD + PT_GNU_RELRO)
+            ehdr = bytearray(64)
+            ehdr[0:4] = b"\x7fELF"
+            ehdr[4] = 2  # ELFCLASS64
+            ehdr[5] = 1  # ELFDATA2LSB
+            ehdr[6] = 1  # EV_CURRENT
+            struct.pack_into("<HHI", ehdr, 16, 3, e_machine, 1)  # ET_DYN
+            struct.pack_into("<QQQ", ehdr, 24, 0, 64, 0)  # e_phoff=64
+            struct.pack_into("<HHHHHH", ehdr, 52, 64, 56, 2, 0, 0, 0)
+
+            ph_load = struct.pack(
+                "<IIQQQQQQ",
+                1,  # PT_LOAD
+                5,  # PF_R | PF_X
+                0,
+                0,
+                0,
+                0x4000,
+                0x4000,
+                0x4000,  # 16 KB aligned
+            )
+            ph_relro = struct.pack(
+                "<IIQQQQQQ",
+                0x6474E552,  # PT_GNU_RELRO
+                4,  # PF_R
+                0,
+                0,
+                0,
+                0x4000,
+                0x4000,
+                0x4000,
+            )
+            payload = bytearray(0x4000)
+            payload[0:64] = ehdr
+            payload[64:120] = ph_load
+            payload[120:176] = ph_relro
+            return bytes(payload)
+
+        arm64_so = _minimal_elf64_16k(183)  # EM_AARCH64
+        x86_64_so = _minimal_elf64_16k(62)  # EM_X86_64
+
+        apk_path = tmp_path / "mixed_align_universal.apk"
+        with zipfile.ZipFile(apk_path, "w", compression=zipfile.ZIP_STORED) as zf:
+            # Place arm64-v8a payload at exact offset 8192 (0x2000)
+            name_arm = b"lib/arm64-v8a/libtest.so"
+            zi_arm = zipfile.ZipInfo(name_arm.decode("ascii"))
+            zi_arm.compress_type = zipfile.ZIP_STORED
+            pad_arm = 8192 - (0 + 30 + len(name_arm))
+            zi_arm.extra = b"\x00" * pad_arm
+            zf.writestr(zi_arm, arm64_so)
+
+            # Place x86_64 payload at exact offset 65536 (0x10000)
+            cur = 8192 + len(arm64_so)
+            name_x64 = b"lib/x86_64/libtest.so"
+            zi_x64 = zipfile.ZipInfo(name_x64.decode("ascii"))
+            zi_x64.compress_type = zipfile.ZIP_STORED
+            pad_x64 = 65536 - (cur + 30 + len(name_x64))
+            assert pad_x64 >= 0
+            zi_x64.extra = b"\x00" * pad_x64
+            zf.writestr(zi_x64, x86_64_so)
+
+        report = evaluate_16k_compliance(
+            apk_path, expected_abis=("arm64-v8a", "x86_64")
+        )
+        assert report.apk_zip_alignment_passed is False
+        assert report.compliance_status != "PASS"
+        assert any("arm64-v8a" in f and "0x2000" in f for f in report.failures)

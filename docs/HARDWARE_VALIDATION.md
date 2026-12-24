@@ -7,7 +7,7 @@ This document records the current hardware validation status for AppShield v0.5.
 | Target | Status | Notes |
 | --- | --- | --- |
 | Physical ARM64 device (`arm64-v8a`) | Not verified (hardware unavailable) | No physical device attached during v0.5.0 development (`adb devices -l` empty). |
-| 16 KB page-size runtime (`PAGE_SIZE=16384`) | Not verified (unexecuted) | Local SDK has `android-37.0/google_apis_playstore_ps16k/x86_64`, but host virtualization prevents local emulator boot. Dedicated Linux KVM workflow is configured in `.github/workflows/page-size-16k.yml`. |
+| 16 KB page-size runtime (`PAGE_SIZE=16384`) | **Verified in CI (`51397024877`)** | Real `google/sdk_gphone16k_x86_64/emu64xa16k:15` (`PAGE_SIZE=16384`, `API_LEVEL=35`). Protected APK (`zipalign -P 16` OK) and AAB-derived `universal.apk` both installed, launched, logged `JNI_RESULT=NATIVE_JNI_OK:49`, and restarted with zero app/linker errors. |
 | 4 KB x86_64 emulator runtime (API 34) | Verified in v0.4.0 CI | Protected APK/AAB, Flutter 3.44.6, and React Native 0.89.1 smoke tests passed on Linux KVM runners. |
 
 A 4 KB runtime pass never establishes 16 KB page-size compatibility.
