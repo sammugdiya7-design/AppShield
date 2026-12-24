@@ -486,16 +486,24 @@ def collect_and_retain_native_symbols(
     for mod_path in plan.included_modules:
         mod_rel = mod_path.strip(":").replace(":", "/")
         mod_dir = plan.staging_dir / mod_rel if mod_rel else plan.staging_dir
-        merged_dir = (
-            mod_dir
-            / "build"
-            / "intermediates"
-            / "merged_native_libs"
-            / variant_lower
-            / "out"
-            / "lib"
+        merged_base = (
+            mod_dir / "build" / "intermediates" / "merged_native_libs" / variant_lower
         )
-        if merged_dir.is_dir():
+        candidate_lib_dirs: list[Path] = []
+        legacy_lib = merged_base / "out" / "lib"
+        if legacy_lib.is_dir():
+            candidate_lib_dirs.append(legacy_lib)
+        if merged_base.is_dir():
+            # AGP 8.5+ nests task outputs under merge<Variant>NativeLibs/out/lib
+            for sub in sorted(merged_base.iterdir(), key=lambda p: p.name):
+                nested_lib = sub / "out" / "lib"
+                if (
+                    sub.is_dir()
+                    and nested_lib.is_dir()
+                    and nested_lib not in candidate_lib_dirs
+                ):
+                    candidate_lib_dirs.append(nested_lib)
+        for merged_dir in candidate_lib_dirs:
             for abi_dir in sorted(merged_dir.iterdir(), key=lambda p: p.name):
                 if not abi_dir.is_dir():
                     continue

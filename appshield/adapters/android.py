@@ -1950,6 +1950,8 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         from appshield.evidence_bundle import (
                             build_portable_evidence_bundle,
                             export_portable_evidence_bundle,
+                            serialize_jni_discovery,
+                            serialize_native_ledger,
                         )
 
                         ev_bundle = build_portable_evidence_bundle(
@@ -1986,6 +1988,16 @@ class AndroidPipelineAdapter(PlatformAdapter):
                             native_integrity_manifest_dict=(
                                 json.loads(native_integrity_manifest.to_json())
                                 if native_integrity_manifest is not None
+                                else None
+                            ),
+                            native_protection_evidence=(
+                                serialize_native_ledger(native_ledger)
+                                if native_ledger is not None
+                                else None
+                            ),
+                            jni_discovery_evidence=(
+                                serialize_jni_discovery(jni_discovery)
+                                if jni_discovery is not None
                                 else None
                             ),
                             runtime_defense_enabled=bool(

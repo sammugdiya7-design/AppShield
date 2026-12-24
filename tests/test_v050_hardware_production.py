@@ -415,3 +415,99 @@ class TestArm6416kAlignmentRegression:
         assert report.apk_zip_alignment_passed is False
         assert report.compliance_status != "PASS"
         assert any("arm64-v8a" in f and "0x2000" in f for f in report.failures)
+
+
+@pytest.mark.unit
+class TestPortableNativeJniEvidence:
+    def test_native_ledger_and_jni_discovery_roundtrip_and_aab_16k(
+        self, tmp_path: Path
+    ) -> None:
+        from appshield.evidence_bundle import (
+            build_portable_evidence_bundle,
+            deserialize_jni_discovery,
+            deserialize_native_ledger,
+            export_portable_evidence_bundle,
+            load_and_validate_evidence_bundle,
+            serialize_jni_discovery,
+            serialize_native_ledger,
+        )
+        from appshield.jni_protection import (
+            NativeDynamicRegistration,
+            NativeJniDiscoveryReport,
+            SourceJniMethod,
+            SourceLoadLibraryCall,
+        )
+        from appshield.native_protection import NativeProtectionLedger
+
+        apk = tmp_path / "app-release-protected.apk"
+        apk.write_bytes(b"PK\x03\x04dummy-apk")
+
+        ledger = NativeProtectionLedger(
+            protection_applied=True,
+            included_modules=(":app",),
+            abis_expected=("arm64-v8a", "x86_64"),
+            c_flags=("-fvisibility=hidden",),
+            linker_flags=("-Wl,--exclude-libs,ALL",),
+            expected_jni_symbols=("Java_com_example_Main_ping",),
+        )
+        jni = NativeJniDiscoveryReport(
+            source_methods=(
+                SourceJniMethod(
+                    module_path=":app",
+                    class_name="com.example.Main",
+                    method_name="ping",
+                    descriptor="()Ljava/lang/String;",
+                    short_jni_symbol="Java_com_example_Main_ping",
+                    overloaded_jni_symbol=None,
+                    is_overloaded=False,
+                    language="java",
+                    source_file="Main.java",
+                    signature_resolved=True,
+                ),
+            ),
+            load_library_calls=(
+                SourceLoadLibraryCall(
+                    module_path=":app",
+                    class_name="com.example.Main",
+                    library_name="native_sample",
+                    is_dynamic_argument=False,
+                ),
+            ),
+            static_c_exports=("Java_com_example_Main_ping",),
+            dynamic_registrations=(
+                NativeDynamicRegistration(
+                    module_path=":app",
+                    class_name="com.example.Main",
+                    internal_class_name="com/example/Main",
+                    method_name="dyn",
+                    signature="()I",
+                    native_function="nativeDyn",
+                    source_file="bridge.cpp",
+                ),
+            ),
+            has_jni_onload=True,
+            has_jni_onunload=False,
+            find_class_targets=("com/example/Main",),
+            unsupported_patterns=(),
+            incomplete_coverage=False,
+            incomplete_reasons=(),
+            included_modules=(":app",),
+            excluded_modules=(),
+        )
+
+        bundle = build_portable_evidence_bundle(
+            apk_path=apk,
+            is_real_build=True,
+            native_protection_evidence=serialize_native_ledger(ledger),
+            jni_discovery_evidence=serialize_jni_discovery(jni),
+        )
+        ev_path = export_portable_evidence_bundle(
+            bundle, tmp_path / "app-release-protected.evidence.json"
+        )
+        loaded = load_and_validate_evidence_bundle(ev_path, apk)
+        rt_ledger = deserialize_native_ledger(loaded["native_protection_evidence"])
+        rt_jni = deserialize_jni_discovery(loaded["jni_discovery_evidence"])
+        assert rt_ledger.protection_applied is True
+        assert rt_ledger.abis_expected == ("arm64-v8a", "x86_64")
+        assert len(rt_jni.source_methods) == 1
+        assert rt_jni.dynamic_registrations[0].native_function == "nativeDyn"

@@ -37,8 +37,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e .
 
-      - name: Bootstrap ASM, Gradle, and bundletool caches
-        run: python scripts/bootstrap_deps.py --authorize-network
+      - name: Bootstrap ASM, Gradle 8.2/8.9, and bundletool caches
+        run: |
+          python scripts/bootstrap_deps.py --authorize-network
+          curl -fsSL "https://services.gradle.org/distributions/gradle-8.9-bin.zip" -o /tmp/gradle-8.9-bin.zip
+          unzip -q -o /tmp/gradle-8.9-bin.zip -d "$HOME/.gradle"
 
       - name: Install Android SDK 34/35, Build-Tools 34.0.0/35.0.0, NDK 30.0.16248370, CMake 3.22.1
         run: |
@@ -50,7 +53,6 @@ jobs:
             "build-tools;35.0.0" \
             "ndk;30.0.16248370" \
             "cmake;3.22.1"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed
 
       - name: Grant restricted KVM access
         run: |
@@ -61,23 +63,17 @@ jobs:
           fi
           ls -l /dev/kvm
 
-      - name: Build protected native JNI fixture APK and AAB (16 KB aligned)
+      - name: Build protected AGP 8.7.3 JNI APK and AAB (16 KB aligned across arm64-v8a & x86_64)
         env:
           APPSHIELD_KS_PASS: testpass123
           APPSHIELD_KEY_PASS: testpass123
         run: |
           set -euo pipefail
-          export PATH="$HOME/.gradle/gradle-8.2/bin:$PATH"
+          export PATH="$HOME/.gradle/gradle-8.9/bin:$PATH"
           VAL_ROOT="/tmp/appshield_16k_val"
           rm -rf "$VAL_ROOT" && mkdir -p "$VAL_ROOT"
           DIAG="$VAL_ROOT/diagnostics.log"
           : > "$DIAG"
-
-          # Stage a disposable copy of the legacy fixture and apply explicit
-          # 16 KB linker alignment while preserving tests/fixtures/ untouched.
-          cp -r tests/fixtures/native_jni_sample "$VAL_ROOT/native_jni_16k"
-          printf '\ntarget_link_options(appshield_native_sample PRIVATE "-Wl,-z,max-page-size=16384")\n' \
-            >> "$VAL_ROOT/native_jni_16k/app/src/main/cpp/CMakeLists.txt"
 
           keytool -genkeypair -keystore "$VAL_ROOT/test.jks" \
             -storepass "$APPSHIELD_KS_PASS" -keypass "$APPSHIELD_KEY_PASS" \
@@ -88,7 +84,7 @@ jobs:
           from pathlib import Path
           val = Path("/tmp/appshield_16k_val")
           ks = str(val / "test.jks")
-          fixture = str(val / "native_jni_16k")
+          fixture = str(Path("tests/fixtures/native_jni_16k_agp87").resolve())
           for fmt, task, out_name in [
               ("apk", "assembleRelease", "out_native_apk"),
               ("aab", "bundleRelease", "out_native_aab"),
@@ -115,7 +111,11 @@ jobs:
                       },
                   },
                   "data_protection": {"enabled": True, "selection_mode": "all_app_classes"},
-                  "native_protection": {"enabled": True, "mode": "protect"},
+                  "native_protection": {
+                      "enabled": True,
+                      "mode": "protect",
+                      "enforce_16k_alignment": True,
+                  },
               }, indent=2), encoding="utf-8")
           PY
           appshield protect -c "$VAL_ROOT/native_apk.json" \
@@ -128,9 +128,13 @@ jobs:
             --native-symbols-out "$VAL_ROOT/aab_native_syms"
 
           BT_JAR="$HOME/.appshield_cache/bundletool/bundletool-all-1.17.2.jar"
-          java -jar "$BT_JAR" validate --bundle="$VAL_ROOT/out_native_aab/Native16KCI-release-protected.aab"
+          AAB="$VAL_ROOT/out_native_aab/Native16KCI-release-protected.aab"
+          java -jar "$BT_JAR" validate --bundle="$AAB"
+          echo "=== BundleConfig.pb alignment ===" | tee -a "$DIAG"
+          java -jar "$BT_JAR" dump config --bundle="$AAB" | grep -A 6 uncompressNativeLibraries | tee -a "$DIAG"
+
           java -jar "$BT_JAR" build-apks \
-            --bundle="$VAL_ROOT/out_native_aab/Native16KCI-release-protected.aab" \
+            --bundle="$AAB" \
             --output="$VAL_ROOT/native_universal.apks" \
             --mode=universal \
             --ks="$VAL_ROOT/test.jks" \
@@ -140,17 +144,13 @@ jobs:
             --overwrite
           unzip -o "$VAL_ROOT/native_universal.apks" universal.apk -d "$VAL_ROOT/out_native_aab"
 
-          echo "=== Static 16 KB alignment & hashes ===" | tee -a "$DIAG"
+          echo "=== Static 16 KB alignment (Build-Tools 35.0.0) across APK & universal.apk ===" | tee -a "$DIAG"
           ZIPALIGN="$ANDROID_HOME/build-tools/35.0.0/zipalign"
-          "$ZIPALIGN" -c -P 16 -v 4 "$VAL_ROOT/out_native_apk/Native16KCI-release-protected.apk" | tee -a "$DIAG" || true
-          "$ZIPALIGN" -c -P 16 -v 4 "$VAL_ROOT/out_native_aab/universal.apk" | tee -a "$DIAG" || true
+          "$ZIPALIGN" -c -P 16 -v 4 "$VAL_ROOT/out_native_apk/Native16KCI-release-protected.apk" | tee -a "$DIAG"
+          "$ZIPALIGN" -c -P 16 -v 4 "$VAL_ROOT/out_native_aab/universal.apk" | tee -a "$DIAG"
           sha256sum \
             "$VAL_ROOT/out_native_apk/Native16KCI-release-protected.apk" \
-            "$VAL_ROOT/out_native_aab/Native16KCI-release-protected.aab" \
-            "$VAL_ROOT/out_native_aab/universal.apk" | tee -a "$DIAG"
-          ls -lh \
-            "$VAL_ROOT/out_native_apk/Native16KCI-release-protected.apk" \
-            "$VAL_ROOT/out_native_aab/Native16KCI-release-protected.aab" \
+            "$AAB" \
             "$VAL_ROOT/out_native_aab/universal.apk" | tee -a "$DIAG"
 
       - name: Run protected native APK and AAB universal APK on 16 KB page-size emulator

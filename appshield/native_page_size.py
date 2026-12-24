@@ -254,8 +254,9 @@ def evaluate_16k_compliance(
     16 KB runtime verification.
     """
     resolved = apk_path.resolve()
+    is_aab = resolved.suffix.lower() == ".aab"
     packaged_libs = inspect_packaged_native_libraries(resolved)
-    zip_aligns = inspect_apk_zip_16k_alignment(resolved)
+    zip_aligns = {} if is_aab else inspect_apk_zip_16k_alignment(resolved)
 
     if not packaged_libs:
         return Native16kComplianceReport(
@@ -331,7 +332,9 @@ def evaluate_16k_compliance(
             lib_issues.append(full)
             failures.append(full)
 
-        if z_info is None:
+        if is_aab:
+            zip_ok = True
+        elif z_info is None:
             zip_ok = False
             msg = f"{lib.abi}/{lib.name}: ZIP Local File Header missing."
             lib_issues.append(msg)

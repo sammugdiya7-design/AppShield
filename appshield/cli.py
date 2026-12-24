@@ -963,6 +963,8 @@ def cmd_verify(
     ev_expected_entries: list[str] | None = None
     ev_build_id: str | None = None
     ev_native_manifest = None
+    ev_native_ledger = None
+    ev_jni_discovery = None
     if evidence_data is not None:
         ev_build_id = evidence_data.get("build_id")
         ev_expected_classes = evidence_data.get("expected_fixture_classes") or None
@@ -997,6 +999,16 @@ def cmd_verify(
             ev_native_manifest = parse_native_integrity_manifest(
                 _json.dumps(raw_nat_manifest)
             )
+        raw_nat_ev = evidence_data.get("native_protection_evidence")
+        if isinstance(raw_nat_ev, dict):
+            from appshield.evidence_bundle import deserialize_native_ledger
+
+            ev_native_ledger = deserialize_native_ledger(raw_nat_ev)
+        raw_jni_ev = evidence_data.get("jni_discovery_evidence")
+        if isinstance(raw_jni_ev, dict):
+            from appshield.evidence_bundle import deserialize_jni_discovery
+
+            ev_jni_discovery = deserialize_jni_discovery(raw_jni_ev)
 
     ev_is_real_build = (
         bool(evidence_data.get("is_real_build", False))
@@ -1027,6 +1039,8 @@ def cmd_verify(
             vault_ledger=ev_vault_ledger,
             protected_target_hashes=ev_target_hashes,
             native_protection_config=native_protection_config,
+            native_ledger=ev_native_ledger,
+            jni_discovery=ev_jni_discovery,
             native_integrity_manifest=ev_native_manifest,
             runtime_defense_config=runtime_defense_config,
             licensing_config=licensing_config,

@@ -47,6 +47,8 @@ _ALLOWED_EVIDENCE_KEYS: frozenset[str] = frozenset(
         "expected_entry_points",
         "vault_evidence",
         "native_integrity_manifest",
+        "native_protection_evidence",
+        "jni_discovery_evidence",
         "runtime_defense_evidence",
         "licensing_evidence",
         "bundle_signature_b64",
@@ -70,6 +72,179 @@ def compute_file_sha256(path: Path) -> str:
     return h.hexdigest().lower()
 
 
+def serialize_native_ledger(ledger: Any) -> dict[str, Any]:
+    """Serialize System C3 `NativeProtectionLedger` without exposing local secret paths."""
+    return {
+        "protection_applied": bool(getattr(ledger, "protection_applied", False)),
+        "included_modules": list(getattr(ledger, "included_modules", ())),
+        "excluded_modules": list(getattr(ledger, "excluded_modules", ())),
+        "uncovered_modules": list(getattr(ledger, "uncovered_modules", ())),
+        "abis_expected": list(getattr(ledger, "abis_expected", ())),
+        "c_flags": list(getattr(ledger, "c_flags", ())),
+        "cxx_flags": list(getattr(ledger, "cxx_flags", ())),
+        "linker_flags": list(getattr(ledger, "linker_flags", ())),
+        "expected_jni_symbols": list(getattr(ledger, "expected_jni_symbols", ())),
+        "allowed_exports": list(getattr(ledger, "allowed_exports", ())),
+        "version_script_used": getattr(ledger, "version_script_used", None),
+        "unstripped_internal_symbols": {
+            str(k): list(v)
+            for k, v in (
+                getattr(ledger, "unstripped_internal_symbols", {}) or {}
+            ).items()
+        },
+        "unstripped_hashes": dict(getattr(ledger, "unstripped_hashes", {}) or {}),
+        "prebuilt_libraries_count": int(getattr(ledger, "prebuilt_libraries_count", 0)),
+    }
+
+
+def deserialize_native_ledger(data: dict[str, Any]) -> Any:
+    """Reconstruct `NativeProtectionLedger` from portable evidence JSON."""
+    from appshield.native_protection import NativeProtectionLedger
+
+    return NativeProtectionLedger(
+        protection_applied=bool(data.get("protection_applied", False)),
+        included_modules=tuple(str(x) for x in (data.get("included_modules") or ())),
+        excluded_modules=tuple(str(x) for x in (data.get("excluded_modules") or ())),
+        uncovered_modules=tuple(str(x) for x in (data.get("uncovered_modules") or ())),
+        abis_expected=tuple(str(x) for x in (data.get("abis_expected") or ())),
+        c_flags=tuple(str(x) for x in (data.get("c_flags") or ())),
+        cxx_flags=tuple(str(x) for x in (data.get("cxx_flags") or ())),
+        linker_flags=tuple(str(x) for x in (data.get("linker_flags") or ())),
+        expected_jni_symbols=tuple(
+            str(x) for x in (data.get("expected_jni_symbols") or ())
+        ),
+        allowed_exports=tuple(str(x) for x in (data.get("allowed_exports") or ())),
+        version_script_used=data.get("version_script_used"),
+        unstripped_internal_symbols={
+            str(k): tuple(str(s) for s in v)
+            for k, v in (data.get("unstripped_internal_symbols") or {}).items()
+            if isinstance(v, list)
+        },
+        unstripped_hashes={
+            str(k): str(v) for k, v in (data.get("unstripped_hashes") or {}).items()
+        },
+        prebuilt_libraries_count=int(data.get("prebuilt_libraries_count") or 0),
+    )
+
+
+def serialize_jni_discovery(report: Any) -> dict[str, Any]:
+    """Serialize System C4 `NativeJniDiscoveryReport` into redaction-safe JSON."""
+    return {
+        "source_methods": [
+            {
+                "module_path": str(m.module_path),
+                "class_name": str(m.class_name),
+                "method_name": str(m.method_name),
+                "descriptor": m.descriptor,
+                "short_jni_symbol": str(m.short_jni_symbol),
+                "overloaded_jni_symbol": m.overloaded_jni_symbol,
+                "is_overloaded": bool(m.is_overloaded),
+                "language": str(m.language),
+                "source_file": str(Path(str(m.source_file)).name),
+                "signature_resolved": bool(m.signature_resolved),
+            }
+            for m in (getattr(report, "source_methods", ()) or ())
+        ],
+        "load_library_calls": [
+            {
+                "module_path": str(c.module_path),
+                "class_name": str(c.class_name),
+                "library_name": str(c.library_name),
+                "is_dynamic_argument": bool(c.is_dynamic_argument),
+            }
+            for c in (getattr(report, "load_library_calls", ()) or ())
+        ],
+        "static_c_exports": list(getattr(report, "static_c_exports", ()) or ()),
+        "dynamic_registrations": [
+            {
+                "module_path": str(d.module_path),
+                "class_name": str(d.class_name),
+                "internal_class_name": str(d.internal_class_name),
+                "method_name": str(d.method_name),
+                "signature": str(d.signature),
+                "native_function": str(d.native_function),
+                "source_file": str(Path(str(d.source_file)).name),
+            }
+            for d in (getattr(report, "dynamic_registrations", ()) or ())
+        ],
+        "has_jni_onload": bool(getattr(report, "has_jni_onload", False)),
+        "has_jni_onunload": bool(getattr(report, "has_jni_onunload", False)),
+        "find_class_targets": list(getattr(report, "find_class_targets", ()) or ()),
+        "unsupported_patterns": list(getattr(report, "unsupported_patterns", ()) or ()),
+        "incomplete_coverage": bool(getattr(report, "incomplete_coverage", False)),
+        "incomplete_reasons": list(getattr(report, "incomplete_reasons", ()) or ()),
+        "included_modules": list(getattr(report, "included_modules", ()) or ()),
+        "excluded_modules": list(getattr(report, "excluded_modules", ()) or ()),
+    }
+
+
+def deserialize_jni_discovery(data: dict[str, Any]) -> Any:
+    """Reconstruct `NativeJniDiscoveryReport` from portable evidence JSON."""
+    from appshield.jni_protection import (
+        NativeDynamicRegistration,
+        NativeJniDiscoveryReport,
+        SourceJniMethod,
+        SourceLoadLibraryCall,
+    )
+
+    return NativeJniDiscoveryReport(
+        source_methods=tuple(
+            SourceJniMethod(
+                module_path=str(m.get("module_path") or ""),
+                class_name=str(m.get("class_name") or ""),
+                method_name=str(m.get("method_name") or ""),
+                descriptor=m.get("descriptor"),
+                short_jni_symbol=str(m.get("short_jni_symbol") or ""),
+                overloaded_jni_symbol=m.get("overloaded_jni_symbol"),
+                is_overloaded=bool(m.get("is_overloaded", False)),
+                language=str(m.get("language") or "java"),
+                source_file=str(m.get("source_file") or ""),
+                signature_resolved=bool(m.get("signature_resolved", False)),
+            )
+            for m in (data.get("source_methods") or ())
+            if isinstance(m, dict)
+        ),
+        load_library_calls=tuple(
+            SourceLoadLibraryCall(
+                module_path=str(c.get("module_path") or ""),
+                class_name=str(c.get("class_name") or ""),
+                library_name=str(c.get("library_name") or ""),
+                is_dynamic_argument=bool(c.get("is_dynamic_argument", False)),
+            )
+            for c in (data.get("load_library_calls") or ())
+            if isinstance(c, dict)
+        ),
+        static_c_exports=tuple(str(x) for x in (data.get("static_c_exports") or ())),
+        dynamic_registrations=tuple(
+            NativeDynamicRegistration(
+                module_path=str(d.get("module_path") or ""),
+                class_name=str(d.get("class_name") or ""),
+                internal_class_name=str(d.get("internal_class_name") or ""),
+                method_name=str(d.get("method_name") or ""),
+                signature=str(d.get("signature") or ""),
+                native_function=str(d.get("native_function") or ""),
+                source_file=str(d.get("source_file") or ""),
+            )
+            for d in (data.get("dynamic_registrations") or ())
+            if isinstance(d, dict)
+        ),
+        has_jni_onload=bool(data.get("has_jni_onload", False)),
+        has_jni_onunload=bool(data.get("has_jni_onunload", False)),
+        find_class_targets=tuple(
+            str(x) for x in (data.get("find_class_targets") or ())
+        ),
+        unsupported_patterns=tuple(
+            str(x) for x in (data.get("unsupported_patterns") or ())
+        ),
+        incomplete_coverage=bool(data.get("incomplete_coverage", False)),
+        incomplete_reasons=tuple(
+            str(x) for x in (data.get("incomplete_reasons") or ())
+        ),
+        included_modules=tuple(str(x) for x in (data.get("included_modules") or ())),
+        excluded_modules=tuple(str(x) for x in (data.get("excluded_modules") or ())),
+    )
+
+
 def build_portable_evidence_bundle(
     *,
     apk_path: Path,
@@ -83,6 +258,8 @@ def build_portable_evidence_bundle(
     vault_transformed_calls_count: int = 0,
     protected_target_literals: list[str] | None = None,
     native_integrity_manifest_dict: dict[str, Any] | None = None,
+    native_protection_evidence: dict[str, Any] | None = None,
+    jni_discovery_evidence: dict[str, Any] | None = None,
     runtime_defense_enabled: bool = False,
     runtime_defense_manifest_authenticated: bool = False,
     licensing_enabled: bool = False,
@@ -132,6 +309,10 @@ def build_portable_evidence_bundle(
         bundle["generated_apk_hashes"] = dict(generated_apk_hashes)
     if module_results is not None:
         bundle["module_results"] = dict(module_results)
+    if native_protection_evidence is not None:
+        bundle["native_protection_evidence"] = dict(native_protection_evidence)
+    if jni_discovery_evidence is not None:
+        bundle["jni_discovery_evidence"] = dict(jni_discovery_evidence)
     return bundle
 
 
@@ -325,6 +506,16 @@ def _validate_nested_evidence_schema(data: dict[str, Any]) -> None:
         raise EvidenceBundleError(
             "Evidence bundle 'module_results' must be a JSON object."
         )
+
+    for opt_key in ("native_protection_evidence", "jni_discovery_evidence"):
+        if (
+            opt_key in data
+            and data[opt_key] is not None
+            and not isinstance(data[opt_key], dict)
+        ):
+            raise EvidenceBundleError(
+                f"Evidence bundle '{opt_key}' must be a JSON object or null."
+            )
 
 
 def load_and_validate_evidence_bundle(
