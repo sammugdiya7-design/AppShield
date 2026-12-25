@@ -75,6 +75,7 @@ def _make_bench_cfg(
     task: str,
     is_native: bool,
     enforce_16k: bool,
+    dp_enabled: bool = True,
 ) -> Path:
     cfg_p = out_dir / f"{name}_{fmt}.json"
     prot_dir = out_dir / f"prot_{name}_{fmt}"
@@ -100,8 +101,8 @@ def _make_bench_cfg(
             },
         },
         "data_protection": {
-            "enabled": True,
-            "selection_mode": "all_app_classes",
+            "enabled": dp_enabled,
+            "selection_mode": "all_app_classes" if dp_enabled else "explicit",
         },
     }
     if is_native:
@@ -469,36 +470,48 @@ def main() -> int:
     p.add_argument("--out-dir", type=Path, required=True)
     args = p.parse_args()
 
-    if args.mode == "build":
-        specs = json.loads(args.specs_json.read_text(encoding="utf-8"))
-        ks = args.out_dir / "bench.jks"
-        ev_priv = args.out_dir / "ev_priv.pem"
-        ev_pub = args.out_dir / "ev_pub.pem"
-        raw = measure_build_matrix(
-            specs=specs,
-            out_dir=args.out_dir,
-            ks=ks,
-            ev_priv=ev_priv,
-            ev_pub=ev_pub,
-        )
-        export_all_summaries(raw, args.out_dir)
-    else:
-        raw_path = args.out_dir / "benchmarks_raw.json"
-        raw = json.loads(raw_path.read_text(encoding="utf-8"))
-        for r in raw:
-            rt = measure_runtime_pair(
-                pkg=r["package"],
-                act=r.get("activity", ".MainActivity"),
-                orig_apk=Path(r["orig_apk_path"]),
-                prot_apk=Path(r["prot_apk_path"]),
-                runs=int(r.get("runs", 3)),
+    try:
+        if args.mode == "build":
+            specs = json.loads(args.specs_json.read_text(encoding="utf-8"))
+            ks = args.out_dir / "bench.jks"
+            ev_priv = args.out_dir / "ev_priv.pem"
+            ev_pub = args.out_dir / "ev_pub.pem"
+            raw = measure_build_matrix(
+                specs=specs,
+                out_dir=args.out_dir,
+                ks=ks,
+                ev_priv=ev_priv,
+                ev_pub=ev_pub,
             )
-            r.update(rt)
-        export_all_summaries(raw, args.out_dir)
-        compact = [{k: v for k, v in r.items() if not k.endswith("_path")} for r in raw]
-        print(
-            "::notice title=BENCH_RESULTS::" + json.dumps(compact).replace("%", "%25")
+            export_all_summaries(raw, args.out_dir)
+        else:
+            raw_path = args.out_dir / "benchmarks_raw.json"
+            raw = json.loads(raw_path.read_text(encoding="utf-8"))
+            for r in raw:
+                rt = measure_runtime_pair(
+                    pkg=r["package"],
+                    act=r.get("activity", ".MainActivity"),
+                    orig_apk=Path(r["orig_apk_path"]),
+                    prot_apk=Path(r["prot_apk_path"]),
+                    runs=int(r.get("runs", 3)),
+                )
+                r.update(rt)
+            export_all_summaries(raw, args.out_dir)
+            compact = [
+                {k: v for k, v in r.items() if not k.endswith("_path")} for r in raw
+            ]
+            print(
+                "::notice title=BENCH_RESULTS::"
+                + json.dumps(compact).replace("%", "%25")
+            )
+    except Exception as exc:
+        safe = (
+            f"{type(exc).__name__}: {exc}".replace("%", "%25")
+            .replace("\r", "")
+            .replace("\n", " | ")
         )
+        print(f"::error title=BENCH_ERR::{safe[:900]}")
+        raise
     return 0
 
 
