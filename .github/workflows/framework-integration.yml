@@ -14,7 +14,7 @@ jobs:
   flutter-android:
     name: Flutter Android APK, AAB & Emulator Runtime (Flutter 3.44.6)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: Check out repository
@@ -62,7 +62,7 @@ jobs:
           fi
           ls -l /dev/kvm
 
-      - name: Build and verify protected Flutter APK and AAB
+      - name: Build deterministic Flutter functional app (Original, Protected APK & AAB)
         env:
           APPSHIELD_KS_PASS: testpass123
           APPSHIELD_KEY_PASS: testpass123
@@ -72,6 +72,142 @@ jobs:
           rm -rf "$VAL_ROOT" && mkdir -p "$VAL_ROOT"
           flutter create --project-name ci_flutter_sample --org com.appshield.fluttersample "$FL_PROJ"
           sed -i 's/ndkVersion = flutter.ndkVersion/ndkVersion = "30.0.16248370"/' "$FL_PROJ/android/app/build.gradle.kts"
+
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          fl = Path("/tmp/appshield_flutter_ci/ci_flutter_sample")
+          (fl / "assets").mkdir(parents=True, exist_ok=True)
+          (fl / "assets" / "app_config.json").write_text(
+              json.dumps({"asset_id": "APPSHIELD_ASSET_OK", "version": 5}),
+              encoding="utf-8",
+          )
+
+          pub = fl / "pubspec.yaml"
+          pub_txt = pub.read_text(encoding="utf-8")
+          if "assets/app_config.json" not in pub_txt:
+              pub_txt = pub_txt.replace(
+                  "uses-material-design: true",
+                  "uses-material-design: true\n  assets:\n    - assets/app_config.json",
+              )
+              pub.write_text(pub_txt, encoding="utf-8")
+
+          kt_dir = fl / "android/app/src/main/kotlin/com/appshield/fluttersample/ci_flutter_sample"
+          kt_dir.mkdir(parents=True, exist_ok=True)
+          (kt_dir / "MainActivity.kt").write_text(
+              """package com.appshield.fluttersample.ci_flutter_sample
+
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.appshield.test/channel")
+                      .setMethodCallHandler { call, result ->
+                          if (call.method == "getBridgeToken") {
+                              result.success("FLUTTER_CHANNEL_OK:50")
+                          } else {
+                              result.notImplemented()
+                          }
+                      }
+              }
+          }
+          """,
+              encoding="utf-8",
+          )
+
+          (fl / "lib" / "main.dart").write_text(
+              """import 'dart:convert';
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+
+          void main() => runApp(const MaterialApp(home: HomeScreen()));
+
+          class HomeScreen extends StatefulWidget {
+            const HomeScreen({super.key});
+            @override
+            State<HomeScreen> createState() => _HomeScreenState();
+          }
+
+          class _HomeScreenState extends State<HomeScreen> {
+            static const _channel = MethodChannel('com.appshield.test/channel');
+            int _counter = 0;
+            String _assetText = 'Asset: LOADING';
+            String _channelText = 'Channel: LOADING';
+
+            @override
+            void initState() {
+              super.initState();
+              _loadAll();
+            }
+
+            Future<void> _loadAll() async {
+              final raw = await rootBundle.loadString('assets/app_config.json');
+              final decoded = jsonDecode(raw) as Map<String, dynamic>;
+              final token = await _channel.invokeMethod<String>('getBridgeToken');
+              if (!mounted) return;
+              setState(() {
+                _assetText = 'Asset: ${decoded["asset_id"]}';
+                _channelText = 'Channel: ${token ?? "NONE"}';
+              });
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                body: SafeArea(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Text('AppShield Flutter Home'),
+                      Text('Counter: $_counter'),
+                      Text(_assetText),
+                      Text(_channelText),
+                      ElevatedButton(
+                        onPressed: () => setState(() => _counter += 1),
+                        child: const Text('Increment Counter'),
+                      ),
+                      ElevatedButton(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(builder: (_) => const DetailsScreen()),
+                        ),
+                        child: const Text('Open Details'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+
+          class DetailsScreen extends StatelessWidget {
+            const DetailsScreen({super.key});
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                body: Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Text('Second Screen Ready'),
+                      ElevatedButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: const Text('Go Back'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+          """,
+              encoding="utf-8",
+          )
+          PY
+
           appshield doctor --project-dir "$FL_PROJ"
 
           keytool -genkeypair -keystore "$VAL_ROOT/test.jks" \
@@ -81,6 +217,20 @@ jobs:
           appshield license keygen \
             --private-out "$VAL_ROOT/ev_priv.pem" \
             --public-out "$VAL_ROOT/ev_pub.pem"
+
+          # Build baseline original release APK signed with the same disposable test key
+          pushd "$FL_PROJ" >/dev/null
+          flutter build apk --release
+          popd >/dev/null
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -f -p 4 \
+            "$FL_PROJ/build/app/outputs/flutter-apk/app-release.apk" \
+            "$VAL_ROOT/orig_release.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$VAL_ROOT/test.jks" \
+            --ks-pass "pass:$APPSHIELD_KS_PASS" \
+            --ks-key-alias testkey \
+            --key-pass "pass:$APPSHIELD_KEY_PASS" \
+            "$VAL_ROOT/orig_release.apk"
 
           python - <<'PY'
           import json
@@ -143,7 +293,7 @@ jobs:
             --key-pass="pass:$APPSHIELD_KEY_PASS" \
             --overwrite
 
-      - name: Run protected Flutter APK and AAB-derived APKs on API 34 emulator
+      - name: Run functional UI Automator suite across Original, Protected APK, and AAB APKs
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -204,7 +354,7 @@ jobs:
           fi
           ls -l /dev/kvm
 
-      - name: Build and verify protected React Native APK and AAB
+      - name: Build deterministic React Native functional app (Original, Protected APK & AAB)
         env:
           APPSHIELD_KS_PASS: testpass123
           APPSHIELD_KEY_PASS: testpass123
@@ -220,7 +370,140 @@ jobs:
           sed -i 's/targetSdkVersion = 37/targetSdkVersion = 36/' "$RN_PROJ/android/build.gradle"
           sed -i 's/ndkVersion = "28.2.13676358"/ndkVersion = "30.0.16248370"/' "$RN_PROJ/android/build.gradle"
           sed -i 's/def enableProguardInReleaseBuilds = false/def enableProguardInReleaseBuilds = true/' "$RN_PROJ/android/app/build.gradle"
-          python -c "from pathlib import Path; p = Path('$RN_PROJ/android/app/build.gradle'); txt = p.read_text(); p.write_text(txt.replace('signingConfig signingConfigs.debug\n            minifyEnabled', 'minifyEnabled'))"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          rn = Path("/tmp/appshield_rn_ci/CiRnSample")
+          bg = rn / "android/app/build.gradle"
+          bg.write_text(
+              bg.read_text(encoding="utf-8").replace(
+                  "signingConfig signingConfigs.debug\n            minifyEnabled",
+                  "minifyEnabled",
+              ),
+              encoding="utf-8",
+          )
+
+          pkg_dir = rn / "android/app/src/main/java/com/cirnsample"
+          pkg_dir.mkdir(parents=True, exist_ok=True)
+
+          (pkg_dir / "AppShieldBridgeModule.kt").write_text(
+              """package com.cirnsample
+
+          import com.facebook.react.bridge.Promise
+          import com.facebook.react.bridge.ReactApplicationContext
+          import com.facebook.react.bridge.ReactContextBaseJavaModule
+          import com.facebook.react.bridge.ReactMethod
+
+          class AppShieldBridgeModule(reactContext: ReactApplicationContext) :
+              ReactContextBaseJavaModule(reactContext) {
+              override fun getName(): String = "AppShieldBridge"
+
+              @ReactMethod
+              fun getBridgeToken(promise: Promise) {
+                  promise.resolve("RN_NATIVE_MOD_OK:50")
+              }
+          }
+          """,
+              encoding="utf-8",
+          )
+
+          (pkg_dir / "AppShieldBridgePackage.kt").write_text(
+              """package com.cirnsample
+
+          import com.facebook.react.ReactPackage
+          import com.facebook.react.bridge.NativeModule
+          import com.facebook.react.bridge.ReactApplicationContext
+          import com.facebook.react.uimanager.ViewManager
+
+          class AppShieldBridgePackage : ReactPackage {
+              override fun createNativeModules(
+                  reactContext: ReactApplicationContext
+              ): List<NativeModule> = listOf(AppShieldBridgeModule(reactContext))
+
+              override fun createViewManagers(
+                  reactContext: ReactApplicationContext
+              ): List<ViewManager<*, *>> = emptyList()
+          }
+          """,
+              encoding="utf-8",
+          )
+
+          main_app = pkg_dir / "MainApplication.kt"
+          ma_txt = main_app.read_text(encoding="utf-8")
+          if "AppShieldBridgePackage()" not in ma_txt:
+              ma_txt = ma_txt.replace(
+                  "PackageList(this).packages.apply {",
+                  "PackageList(this).packages.apply {\n              add(AppShieldBridgePackage())",
+              )
+              main_app.write_text(ma_txt, encoding="utf-8")
+
+          (rn / "src").mkdir(parents=True, exist_ok=True)
+          (rn / "src" / "asset_config.json").write_text(
+              json.dumps({"asset_id": "RN_ASSET_OK", "version": 5}),
+              encoding="utf-8",
+          )
+
+          (rn / "App.tsx").write_text(
+              """import React, {useEffect, useState} from 'react';
+          import {NativeModules, Pressable, SafeAreaView, Text, View} from 'react-native';
+          import assetConfig from './src/asset_config.json';
+
+          export default function App(): React.JSX.Element {
+            const [counter, setCounter] = useState(0);
+            const [screen, setScreen] = useState<'home' | 'details'>('home');
+            const [bridgeText, setBridgeText] = useState('NativeModule: LOADING');
+
+            useEffect(() => {
+              const mod = NativeModules.AppShieldBridge;
+              if (mod && typeof mod.getBridgeToken === 'function') {
+                mod.getBridgeToken().then((val: string) => {
+                  setBridgeText(`NativeModule: ${val}`);
+                });
+              } else {
+                setBridgeText('NativeModule: MISSING');
+              }
+            }, []);
+
+            if (screen === 'details') {
+              return (
+                <SafeAreaView>
+                  <View style={{padding: 24}}>
+                    <Text>Second Screen Ready</Text>
+                    <Pressable accessibilityLabel="Go Back" onPress={() => setScreen('home')}>
+                      <Text>Go Back</Text>
+                    </Pressable>
+                  </View>
+                </SafeAreaView>
+              );
+            }
+
+            return (
+              <SafeAreaView>
+                <View style={{padding: 24}}>
+                  <Text>AppShield RN Home</Text>
+                  <Text>{`Counter: ${counter}`}</Text>
+                  <Text>{`Asset: ${assetConfig.asset_id}`}</Text>
+                  <Text>{bridgeText}</Text>
+                  <Pressable
+                    accessibilityLabel="Increment Counter"
+                    onPress={() => setCounter(c => c + 1)}>
+                    <Text>Increment Counter</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel="Open Details"
+                    onPress={() => setScreen('details')}>
+                    <Text>Open Details</Text>
+                  </Pressable>
+                </View>
+              </SafeAreaView>
+            );
+          }
+          """,
+              encoding="utf-8",
+          )
+          PY
+
           appshield doctor --project-dir "$RN_PROJ"
 
           keytool -genkeypair -keystore "$VAL_ROOT/test.jks" \
@@ -230,6 +513,20 @@ jobs:
           appshield license keygen \
             --private-out "$VAL_ROOT/ev_priv.pem" \
             --public-out "$VAL_ROOT/ev_pub.pem"
+
+          # Build baseline original release APK signed with the same disposable test key
+          pushd "$RN_PROJ/android" >/dev/null
+          ./gradlew assembleRelease --no-daemon
+          popd >/dev/null
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -f -p 4 \
+            "$RN_PROJ/android/app/build/outputs/apk/release/app-release-unsigned.apk" \
+            "$VAL_ROOT/orig_release.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$VAL_ROOT/test.jks" \
+            --ks-pass "pass:$APPSHIELD_KS_PASS" \
+            --ks-key-alias testkey \
+            --key-pass "pass:$APPSHIELD_KEY_PASS" \
+            "$VAL_ROOT/orig_release.apk"
 
           python - <<'PY'
           import json
@@ -292,7 +589,7 @@ jobs:
             --key-pass="pass:$APPSHIELD_KEY_PASS" \
             --overwrite
 
-      - name: Run protected React Native APK and AAB-derived APKs on API 34 emulator
+      - name: Run functional UI Automator suite across Original, Protected APK, and AAB APKs
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34

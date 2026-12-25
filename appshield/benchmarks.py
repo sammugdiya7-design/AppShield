@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import statistics
 import tempfile
@@ -191,5 +192,98 @@ def format_benchmark_markdown(summaries: list[BenchmarkSummary]) -> str:
         lines.append(
             f"| `{s.name}` | {s.count} | {s.min_value:.4f} | "
             f"{s.median_value:.4f} | {s.max_value:.4f} | {s.unit} | {s.status} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True)
+class ComparativeSummary:
+    """Comparative original-vs-protected benchmark statistics for an Android fixture."""
+
+    fixture: str
+    metric: str
+    unit: str
+    count: int
+    orig_min: float
+    orig_median: float
+    orig_max: float
+    prot_min: float
+    prot_median: float
+    prot_max: float
+    delta_abs: float
+    delta_pct: float
+    status: str = "MEASURED"
+
+
+def summarize_comparative_series(
+    *,
+    fixture: str,
+    metric: str,
+    unit: str,
+    orig_values: list[float],
+    prot_values: list[float],
+) -> ComparativeSummary:
+    """Compute min/median/max and median-based delta between original and protected runs."""
+    if not orig_values or not prot_values:
+        raise ValueError("orig_values and prot_values must both be non-empty.")
+    o_med = float(statistics.median(orig_values))
+    p_med = float(statistics.median(prot_values))
+    delta_abs = round(p_med - o_med, 4)
+    delta_pct = round(((p_med - o_med) / o_med) * 100.0, 2) if o_med != 0.0 else 0.0
+    return ComparativeSummary(
+        fixture=fixture,
+        metric=metric,
+        unit=unit,
+        count=min(len(orig_values), len(prot_values)),
+        orig_min=round(float(min(orig_values)), 4),
+        orig_median=round(o_med, 4),
+        orig_max=round(float(max(orig_values)), 4),
+        prot_min=round(float(min(prot_values)), 4),
+        prot_median=round(p_med, 4),
+        prot_max=round(float(max(prot_values)), 4),
+        delta_abs=delta_abs,
+        delta_pct=delta_pct,
+        status="MEASURED",
+    )
+
+
+def export_comparative_csv(
+    summaries: list[ComparativeSummary], output_path: Path
+) -> Path:
+    """Export comparative benchmark summaries to deterministic CSV."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "fixture",
+        "metric",
+        "unit",
+        "count",
+        "orig_min",
+        "orig_median",
+        "orig_max",
+        "prot_min",
+        "prot_median",
+        "prot_max",
+        "delta_abs",
+        "delta_pct",
+        "status",
+    ]
+    with output_path.open("w", newline="", encoding="utf-8") as cf:
+        writer = csv.DictWriter(cf, fieldnames=fieldnames)
+        writer.writeheader()
+        for s in summaries:
+            writer.writerow(asdict(s))
+    return output_path
+
+
+def format_comparative_markdown(summaries: list[ComparativeSummary]) -> str:
+    """Format comparative summaries into a readable Markdown table."""
+    lines = [
+        "| Fixture | Metric | Unit | N | Orig Median | Prot Median | Delta | Delta (%) | Status |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for s in summaries:
+        lines.append(
+            f"| `{s.fixture}` | `{s.metric}` | {s.unit} | {s.count} | "
+            f"{s.orig_median} | {s.prot_median} | {s.delta_abs:+} | {s.delta_pct:+.2f}% | {s.status} |"
         )
     return "\n".join(lines) + "\n"

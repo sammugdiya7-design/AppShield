@@ -9,10 +9,10 @@ permissions:
   contents: read
 
 jobs:
-  android-benchmarks:
-    name: Original vs Protected Benchmarks (Java & Native JNI, 3 runs)
+  native-benchmarks:
+    name: Benchmarks — Java, Kotlin & Native JNI (3 runs)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: Check out repository
@@ -30,206 +30,292 @@ jobs:
           java-version: "17"
           distribution: "temurin"
 
-      - name: Install AppShield
+      - name: Install AppShield and bootstrap Gradle 8.2/8.9 + bundletool
         run: |
           python -m pip install --upgrade pip
           pip install -e .
+          python scripts/bootstrap_deps.py --authorize-network
+          curl -fsSL "https://services.gradle.org/distributions/gradle-8.9-bin.zip" -o /tmp/gradle-8.9-bin.zip
+          unzip -q -o /tmp/gradle-8.9-bin.zip -d "$HOME/.gradle"
 
-      - name: Bootstrap ASM, Gradle, and bundletool caches
-        run: python scripts/bootstrap_deps.py --authorize-network
-
-      - name: Install Android SDK 34, Build-Tools 34.0.0, NDK 30.0.16248370, CMake 3.22.1
+      - name: Install Android SDK 34, Build-Tools 34.0.0/35.0.0, NDK 30.0.16248370, CMake 3.22.1
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
+            "build-tools;35.0.0" \
             "ndk;30.0.16248370" \
             "cmake;3.22.1"
+          if command -v setfacl >/dev/null 2>&1; then
+            sudo setfacl -m "u:${USER}:rw" /dev/kvm
+          else
+            sudo usermod -aG kvm "$USER"
+          fi
 
-      - name: Run 3-iteration comparative benchmarks (Java & Native JNI)
+      - name: Measure build & verification benchmarks (Java, Kotlin, Native JNI)
         env:
           APPSHIELD_KS_PASS: testpass123
           APPSHIELD_KEY_PASS: testpass123
         run: |
-          export PATH="$HOME/.gradle/gradle-8.2/bin:$PATH"
-          python - <<'PY'
-          import csv, json, os, shutil, statistics, subprocess, tempfile, time, traceback
-          from pathlib import Path
+          export PATH="$HOME/.gradle/gradle-8.2/bin:$HOME/.gradle/gradle-8.9/bin:$PATH"
+          OUT="/tmp/appshield_bench_native"
+          mkdir -p "$OUT"
+          keytool -genkeypair -keystore "$OUT/bench.jks" \
+            -storepass "$APPSHIELD_KS_PASS" -keypass "$APPSHIELD_KEY_PASS" \
+            -alias testkey -keyalg RSA -keysize 2048 -validity 365 \
+            -dname "CN=AppShieldBench,O=Test,C=US"
+          appshield license keygen --private-out "$OUT/ev_priv.pem" --public-out "$OUT/ev_pub.pem"
+          cat > "$OUT/specs.json" <<'JSON'
+          [
+            {
+              "name": "java_sample",
+              "project_dir": "tests/fixtures/sample_android_gradle_project",
+              "package": "com.appshield.sample",
+              "native": false,
+              "runs": 3
+            },
+            {
+              "name": "kotlin_sample",
+              "project_dir": "tests/fixtures/kotlin_sample",
+              "package": "com.appshield.kotlinsample",
+              "native": false,
+              "runs": 3
+            },
+            {
+              "name": "native_jni_agp87",
+              "project_dir": "tests/fixtures/native_jni_16k_agp87",
+              "package": "com.appshield.nativefixture",
+              "native": true,
+              "enforce_16k": true,
+              "gradle_bin": "gradle",
+              "runs": 3
+            }
+          ]
+          JSON
+          python scripts/ci_benchmark_runner.py --mode build --specs-json "$OUT/specs.json" --out-dir "$OUT"
 
-          out_dir = Path("/tmp/appshield_bench")
-          if out_dir.exists():
-              shutil.rmtree(out_dir)
-          out_dir.mkdir(parents=True)
+      - name: Measure cold-start & PSS/RSS memory on API 34 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          disable-linux-hw-accel: false
+          script: python3 scripts/ci_benchmark_runner.py --mode runtime --specs-json /tmp/appshield_bench_native/specs.json --out-dir /tmp/appshield_bench_native
 
-          try:
-              ks = out_dir / "bench.jks"
-              subprocess.run([
-                  "keytool", "-genkeypair", "-keystore", str(ks),
-                  "-storepass", os.environ["APPSHIELD_KS_PASS"],
-                  "-keypass", os.environ["APPSHIELD_KEY_PASS"],
-                  "-alias", "testkey", "-keyalg", "RSA", "-keysize", "2048",
-                  "-validity", "365", "-dname", "CN=AppShieldBench,O=Test,C=US",
-              ], check=True)
-
-              def timed(cmd, cwd=None):
-                  t0 = time.perf_counter()
-                  proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
-                  if proc.returncode != 0:
-                      tail = (proc.stderr or proc.stdout or "")[-600:].replace("\n", " | ")
-                      raise RuntimeError(f"cmd failed ({proc.returncode}): {' '.join(cmd)} :: {tail}")
-                  return round((time.perf_counter() - t0) * 1000.0, 2)
-
-              results = []
-              fixtures = [
-                  ("java_sample", Path("tests/fixtures/sample_android_gradle_project").resolve(), False),
-                  ("native_jni", Path("tests/fixtures/native_jni_sample").resolve(), True),
-              ]
-
-              for name, src, is_native in fixtures:
-                  cfg_path = out_dir / f"{name}.json"
-                  prot_dir = out_dir / f"prot_{name}"
-                  cfg = {
-                      "version": "1.0",
-                      "project_name": f"Bench_{name}",
-                      "platform": "android",
-                      "input": {"project_dir": str(src), "verify_source_immutability": True},
-                      "output": {"dir": str(prot_dir), "overwrite_existing": True},
-                      "android": {
-                          "project_type": "gradle",
-                          "build_variant": "release",
-                          "gradle_task": "assembleRelease",
-                          "artifact_format": "apk",
-                          "offline": True,
-                          "signing": {
-                              "enabled": True,
-                              "is_production": False,
-                              "keystore_path": str(ks),
-                              "key_alias": "testkey",
-                              "keystore_password_env": "APPSHIELD_KS_PASS",
-                              "key_password_env": "APPSHIELD_KEY_PASS",
-                          },
-                      },
-                      "data_protection": {"enabled": True, "selection_mode": "all_app_classes"},
-                  }
-                  if is_native:
-                      cfg["native_protection"] = {"enabled": True, "mode": "protect"}
-                  cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-
-                  # Warm Gradle dependency cache outside measured timings
-                  work = out_dir / f"orig_{name}"
-                  shutil.copytree(src, work)
-                  timed(["gradle", "--no-daemon", "assembleRelease"], cwd=work)
-                  ev_priv = out_dir / "ev_priv.pem"
-                  ev_pub = out_dir / "ev_pub.pem"
-                  if not ev_priv.exists():
-                      timed(["appshield", "license", "keygen", "--private-out", str(ev_priv), "--public-out", str(ev_pub)])
-                  warm_cmd = [
-                      "appshield", "protect", "-c", str(cfg_path),
-                      "--allow-network-dependencies",
-                      "--mapping-out", str(out_dir / f"{name}_map.txt"),
-                      "--evidence-signing-key", str(ev_priv),
-                  ]
-                  if is_native:
-                      warm_cmd += ["--native-symbols-out", str(out_dir / f"{name}_syms")]
-                  timed(warm_cmd)
-
-                  orig_apk = next((work / "app" / "build" / "outputs" / "apk" / "release").glob("*.apk"))
-                  prot_apk = next(prot_dir.glob("*-release-protected.apk"))
-                  orig_size = orig_apk.stat().st_size
-                  prot_size = prot_apk.stat().st_size
-
-                  cached_ms, protect_ms, verify_ms = [], [], []
-                  for _ in range(3):
-                      cached_ms.append(timed(["gradle", "--no-daemon", "--offline", "assembleRelease"], cwd=work))
-                      cmd_p = [
-                          "appshield", "protect", "-c", str(cfg_path), "--overwrite",
-                          "--mapping-out", str(out_dir / f"{name}_map.txt"),
-                          "--evidence-signing-key", str(ev_priv),
-                      ]
-                      if is_native:
-                          cmd_p += ["--native-symbols-out", str(out_dir / f"{name}_syms")]
-                      protect_ms.append(timed(cmd_p))
-                      ev_files = list(prot_dir.glob("*.evidence.json"))
-                      cmd_v = [
-                          "appshield", "verify", str(prot_apk),
-                          "-c", str(cfg_path),
-                          "-m", str(out_dir / f"{name}_map.txt"),
-                          "--evidence", str(ev_files[0]),
-                          "--evidence-public-key", str(ev_pub),
-                      ]
-                      verify_ms.append(timed(cmd_v))
-
-                  delta_bytes = prot_size - orig_size
-                  delta_pct = round((delta_bytes / orig_size) * 100.0, 2) if orig_size else 0.0
-                  results.append({
-                      "fixture": name,
-                      "runs": 3,
-                      "orig_apk_bytes": orig_size,
-                      "prot_apk_bytes": prot_size,
-                      "apk_delta_bytes": delta_bytes,
-                      "apk_delta_pct": delta_pct,
-                      "orig_cached_build_ms": cached_ms,
-                      "orig_cached_build_median_ms": round(statistics.median(cached_ms), 2),
-                      "appshield_protect_ms": protect_ms,
-                      "appshield_protect_median_ms": round(statistics.median(protect_ms), 2),
-                      "appshield_verify_ms": verify_ms,
-                      "appshield_verify_median_ms": round(statistics.median(verify_ms), 2),
-                      "appshield_verify_exit_codes": [0, 0, 0],
-                  })
-
-              (out_dir / "benchmarks_raw.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
-              with (out_dir / "benchmarks_summary.csv").open("w", newline="", encoding="utf-8") as cf:
-                  w = csv.DictWriter(cf, fieldnames=[
-                      "fixture", "runs", "orig_apk_bytes", "prot_apk_bytes",
-                      "apk_delta_bytes", "apk_delta_pct",
-                      "orig_cached_build_median_ms", "appshield_protect_median_ms",
-                      "appshield_verify_median_ms",
-                  ])
-                  w.writeheader()
-                  for r in results:
-                      w.writerow({k: r[k] for k in w.fieldnames})
-
-              lines = [
-                  "### Comparative Android Benchmarks (3 runs, ubuntu-latest)",
-                  "",
-                  "| Fixture | Orig APK (B) | Prot APK (B) | Delta (%) | Orig Cached Build (ms) | Protect (ms) | Verify (ms) |",
-                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-              ]
-              for r in results:
-                  lines.append(
-                      f"| `{r['fixture']}` | {r['orig_apk_bytes']} | {r['prot_apk_bytes']} | "
-                      f"{r['apk_delta_pct']:+.2f}% | {r['orig_cached_build_median_ms']} | "
-                      f"{r['appshield_protect_median_ms']} | {r['appshield_verify_median_ms']} |"
-                  )
-              md = "\n".join(lines) + "\n"
-              (out_dir / "benchmarks_summary.md").write_text(md, encoding="utf-8")
-              print(md)
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
-                  sf.write(md)
-          except Exception as exc:
-              msg = f"{type(exc).__name__}: {exc}".replace("%", "%25").replace("\r", "").replace("\n", " | ")
-              print(f"::error title=BENCH_ERR::{msg[:900]}")
-              raise
-          PY
-
-      - name: Emit benchmark summary as annotation
-        if: always()
-        run: |
-          python3 - <<'PY'
-          import json, pathlib
-          p = pathlib.Path("/tmp/appshield_bench/benchmarks_raw.json")
-          if p.is_file():
-              print("::notice title=BENCHMARKS::" + json.dumps(json.loads(p.read_text(encoding="utf-8"))))
-          PY
-
-      - name: Upload comparative benchmark artifacts
+      - name: Upload native comparative benchmark artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-comparative-benchmarks
+          name: benchmarks-native
           path: |
-            /tmp/appshield_bench/benchmarks_raw.json
-            /tmp/appshield_bench/benchmarks_summary.csv
-            /tmp/appshield_bench/benchmarks_summary.md
+            /tmp/appshield_bench_native/benchmarks_raw.json
+            /tmp/appshield_bench_native/benchmarks_summary.csv
+            /tmp/appshield_bench_native/benchmarks_summary.md
+          if-no-files-found: warn
+
+  flutter-benchmarks:
+    name: Benchmarks — Flutter Android (3 runs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - name: Set up Flutter 3.44.6
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.6"
+          channel: "stable"
+          cache: true
+
+      - name: Install AppShield, bootstrap bundletool, and prepare SDK
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          python scripts/bootstrap_deps.py --authorize-network
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" "platforms;android-36" \
+            "build-tools;34.0.0" "build-tools;36.0.0" \
+            "ndk;30.0.16248370" "cmake;3.22.1"
+          if command -v setfacl >/dev/null 2>&1; then
+            sudo setfacl -m "u:${USER}:rw" /dev/kvm
+          else
+            sudo usermod -aG kvm "$USER"
+          fi
+
+      - name: Measure Flutter build & verification benchmarks
+        env:
+          APPSHIELD_KS_PASS: testpass123
+          APPSHIELD_KEY_PASS: testpass123
+        run: |
+          OUT="/tmp/appshield_bench_flutter"
+          mkdir -p "$OUT"
+          FL_PROJ="$OUT/bench_flutter"
+          flutter create --project-name bench_flutter --org com.appshield.benchflutter "$FL_PROJ"
+          sed -i 's/ndkVersion = flutter.ndkVersion/ndkVersion = "30.0.16248370"/' "$FL_PROJ/android/app/build.gradle.kts"
+          pushd "$FL_PROJ" >/dev/null
+          flutter build apk --release
+          popd >/dev/null
+          keytool -genkeypair -keystore "$OUT/bench.jks" \
+            -storepass "$APPSHIELD_KS_PASS" -keypass "$APPSHIELD_KEY_PASS" \
+            -alias testkey -keyalg RSA -keysize 2048 -validity 365 \
+            -dname "CN=AppShieldBench,O=Test,C=US"
+          appshield license keygen --private-out "$OUT/ev_priv.pem" --public-out "$OUT/ev_pub.pem"
+          cat > "$OUT/specs.json" <<JSON
+          [
+            {
+              "name": "flutter_344",
+              "project_dir": "$FL_PROJ",
+              "package": "com.appshield.benchflutter.bench_flutter",
+              "gradle_subdir": "android",
+              "gradle_bin": "./gradlew",
+              "native": false,
+              "runs": 3
+            }
+          ]
+          JSON
+          python scripts/ci_benchmark_runner.py --mode build --specs-json "$OUT/specs.json" --out-dir "$OUT"
+
+      - name: Measure Flutter cold-start & PSS/RSS memory on API 34 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          disable-linux-hw-accel: false
+          script: python3 scripts/ci_benchmark_runner.py --mode runtime --specs-json /tmp/appshield_bench_flutter/specs.json --out-dir /tmp/appshield_bench_flutter
+
+      - name: Upload Flutter comparative benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmarks-flutter
+          path: |
+            /tmp/appshield_bench_flutter/benchmarks_raw.json
+            /tmp/appshield_bench_flutter/benchmarks_summary.csv
+            /tmp/appshield_bench_flutter/benchmarks_summary.md
+          if-no-files-found: warn
+
+  rn-benchmarks:
+    name: Benchmarks — React Native Android (3 runs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - name: Install AppShield, bootstrap bundletool, and prepare SDK
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          python scripts/bootstrap_deps.py --authorize-network
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" "platforms;android-36" \
+            "build-tools;34.0.0" "build-tools;36.0.0" \
+            "ndk;30.0.16248370" "cmake;3.22.1"
+          if command -v setfacl >/dev/null 2>&1; then
+            sudo setfacl -m "u:${USER}:rw" /dev/kvm
+          else
+            sudo usermod -aG kvm "$USER"
+          fi
+
+      - name: Measure React Native build & verification benchmarks
+        env:
+          APPSHIELD_KS_PASS: testpass123
+          APPSHIELD_KEY_PASS: testpass123
+        run: |
+          OUT="/tmp/appshield_bench_rn"
+          mkdir -p "$OUT"
+          pushd "$OUT" >/dev/null
+          npx --yes @react-native-community/cli@latest init BenchRnSample --skip-git-init
+          popd >/dev/null
+          RN_PROJ="$OUT/BenchRnSample"
+          sed -i 's/buildToolsVersion = "37.0.0"/buildToolsVersion = "36.0.0"/' "$RN_PROJ/android/build.gradle"
+          sed -i 's/compileSdkVersion = 37/compileSdkVersion = 36/' "$RN_PROJ/android/build.gradle"
+          sed -i 's/targetSdkVersion = 37/targetSdkVersion = 36/' "$RN_PROJ/android/build.gradle"
+          sed -i 's/ndkVersion = "28.2.13676358"/ndkVersion = "30.0.16248370"/' "$RN_PROJ/android/build.gradle"
+          sed -i 's/def enableProguardInReleaseBuilds = false/def enableProguardInReleaseBuilds = true/' "$RN_PROJ/android/app/build.gradle"
+          python -c "from pathlib import Path; p = Path('$RN_PROJ/android/app/build.gradle'); p.write_text(p.read_text().replace('signingConfig signingConfigs.debug\n            minifyEnabled', 'minifyEnabled'))"
+          keytool -genkeypair -keystore "$OUT/bench.jks" \
+            -storepass "$APPSHIELD_KS_PASS" -keypass "$APPSHIELD_KEY_PASS" \
+            -alias testkey -keyalg RSA -keysize 2048 -validity 365 \
+            -dname "CN=AppShieldBench,O=Test,C=US"
+          appshield license keygen --private-out "$OUT/ev_priv.pem" --public-out "$OUT/ev_pub.pem"
+          cat > "$OUT/specs.json" <<JSON
+          [
+            {
+              "name": "react_native_089",
+              "project_dir": "$RN_PROJ",
+              "package": "com.benchrnsample",
+              "gradle_subdir": "android",
+              "gradle_bin": "./gradlew",
+              "native": false,
+              "runs": 3
+            }
+          ]
+          JSON
+          python scripts/ci_benchmark_runner.py --mode build --specs-json "$OUT/specs.json" --out-dir "$OUT"
+
+      - name: Measure React Native cold-start & PSS/RSS memory on API 34 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          disable-linux-hw-accel: false
+          script: python3 scripts/ci_benchmark_runner.py --mode runtime --specs-json /tmp/appshield_bench_rn/specs.json --out-dir /tmp/appshield_bench_rn
+
+      - name: Upload React Native comparative benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmarks-rn
+          path: |
+            /tmp/appshield_bench_rn/benchmarks_raw.json
+            /tmp/appshield_bench_rn/benchmarks_summary.csv
+            /tmp/appshield_bench_rn/benchmarks_summary.md
           if-no-files-found: warn

@@ -12,8 +12,11 @@ from appshield.benchmarks import (
     BenchmarkSample,
     aggregate_benchmark_runs,
     export_benchmark_json,
+    export_comparative_csv,
     format_benchmark_markdown,
+    format_comparative_markdown,
     run_local_microbenchmarks,
+    summarize_comparative_series,
 )
 from appshield.key_lifecycle import (
     KeyMetadata,
@@ -332,6 +335,27 @@ class TestBenchmarksV050:
         assert "key_registry_integrity_check" in names
         with pytest.raises(ValueError):
             run_local_microbenchmarks(iterations=0)
+
+    def test_comparative_summary_csv_and_markdown(self, tmp_path: Path) -> None:
+        comp = summarize_comparative_series(
+            fixture="kotlin_sample",
+            metric="apk_size",
+            unit="bytes",
+            orig_values=[10000.0, 10000.0, 10000.0],
+            prot_values=[12000.0, 12000.0, 12000.0],
+        )
+        assert comp.delta_abs == 2000.0
+        assert comp.delta_pct == 20.0
+        csv_path = export_comparative_csv([comp], tmp_path / "comp.csv")
+        assert csv_path.is_file()
+        assert "kotlin_sample" in csv_path.read_text(encoding="utf-8")
+        md = format_comparative_markdown([comp])
+        assert "`kotlin_sample`" in md
+        assert "+20.00%" in md
+        with pytest.raises(ValueError):
+            summarize_comparative_series(
+                fixture="x", metric="m", unit="ms", orig_values=[], prot_values=[1.0]
+            )
 
 
 @pytest.mark.unit
