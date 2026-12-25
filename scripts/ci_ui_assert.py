@@ -180,6 +180,8 @@ def main() -> int:
             bridge_text=args.bridge_text,
         )
     except AssertionError as exc:
+        safe = str(exc).replace("%", "%25").replace("\r", "").replace("\n", " | ")
+        print(f"::error title=UI_ASSERT_ERR::{safe[:900]}")
         print(f"ASSERTION FAILED [{args.label}]: {exc}", file=sys.stderr)
         return 1
     return 0

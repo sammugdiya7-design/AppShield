@@ -88,11 +88,12 @@ jobs:
               "package": "com.appshield.nativefixture",
               "native": true,
               "enforce_16k": true,
-              "gradle_bin": "gradle",
+              "gradle_bin": "$HOME/.gradle/gradle-8.9/bin/gradle",
               "runs": 3
             }
           ]
           JSON
+          sed -i "s|\$HOME|$HOME|g" "$OUT/specs.json"
           python scripts/ci_benchmark_runner.py --mode build --specs-json "$OUT/specs.json" --out-dir "$OUT"
 
       - name: Measure cold-start & PSS/RSS memory on API 34 emulator
@@ -189,10 +190,12 @@ jobs:
               "gradle_subdir": "android",
               "gradle_bin": "./gradlew",
               "native": false,
+              "data_protection": false,
               "runs": 3
             }
           ]
           JSON
+          sed -i "s|\$HOME|$HOME|g" "$OUT/specs.json"
           python scripts/ci_benchmark_runner.py --mode build --specs-json "$OUT/specs.json" --out-dir "$OUT"
 
       - name: Measure Flutter cold-start & PSS/RSS memory on API 34 emulator
@@ -291,10 +294,12 @@ jobs:
               "gradle_subdir": "android",
               "gradle_bin": "./gradlew",
               "native": false,
+              "data_protection": false,
               "runs": 3
             }
           ]
           JSON
+          sed -i "s|\$HOME|$HOME|g" "$OUT/specs.json"
           python scripts/ci_benchmark_runner.py --mode build --specs-json "$OUT/specs.json" --out-dir "$OUT"
 
       - name: Measure React Native cold-start & PSS/RSS memory on API 34 emulator

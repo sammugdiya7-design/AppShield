@@ -175,6 +175,12 @@ jobs:
               cat /tmp/appshield_16k_val/diagnostics.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+            python3 - <<'PY'
+            import pathlib
+            lines = pathlib.Path("/tmp/appshield_16k_val/diagnostics.log").read_text(encoding="utf-8", errors="replace").splitlines()
+            tail = " | ".join(lines[-15:]).replace("%", "%25").replace("\r", "")
+            print(f"::notice title=16K_DIAG::{tail[:900]}")
+            PY
           else
             echo "### 16 KB Page-Size Runtime Diagnostics: diagnostics.log not found" >> "$GITHUB_STEP_SUMMARY"
           fi

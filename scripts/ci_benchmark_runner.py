@@ -135,6 +135,7 @@ def measure_build_matrix(
         src = Path(spec["project_dir"]).resolve()
         is_native = bool(spec.get("native", False))
         enforce_16k = bool(spec.get("enforce_16k", False))
+        dp_enabled = bool(spec.get("data_protection", True))
         gradle_cmd = spec.get("gradle_bin", "gradle")
         gradle_cwd_sub = spec.get("gradle_subdir", "")
         runs = int(spec.get("runs", 3))
@@ -160,6 +161,7 @@ def measure_build_matrix(
             task="assembleRelease",
             is_native=is_native,
             enforce_16k=enforce_16k,
+            dp_enabled=dp_enabled,
         )
         cfg_aab = _make_bench_cfg(
             out_dir=out_dir,
@@ -170,6 +172,7 @@ def measure_build_matrix(
             task="bundleRelease",
             is_native=is_native,
             enforce_16k=enforce_16k,
+            dp_enabled=dp_enabled,
         )
 
         for cfg_p, fmt in ((cfg_apk, "apk"), (cfg_aab, "aab")):
@@ -290,9 +293,12 @@ def measure_build_matrix(
             verify_rcs.append(0)
 
         # Measure comparable signed original APK vs protected APK and AAB sizes
-        raw_orig_apk = next(
+        raw_orig_apks = sorted(
             (gradle_cwd / "app" / "build" / "outputs" / "apk" / "release").glob("*.apk")
+        ) or sorted(
+            (work / "build" / "app" / "outputs" / "flutter-apk").glob("*-release*.apk")
         )
+        raw_orig_apk = raw_orig_apks[0]
         orig_signed_apk = _sign_apk(
             raw_orig_apk,
             out_dir / f"{name}_orig_signed.apk",

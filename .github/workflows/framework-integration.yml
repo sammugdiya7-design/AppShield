@@ -162,19 +162,27 @@ jobs:
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Text('AppShield Flutter Home'),
-                      Text('Counter: $_counter'),
-                      Text(_assetText),
-                      Text(_channelText),
-                      ElevatedButton(
-                        onPressed: () => setState(() => _counter += 1),
-                        child: const Text('Increment Counter'),
-                      ),
-                      ElevatedButton(
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(builder: (_) => const DetailsScreen()),
+                      Semantics(label: 'AppShield Flutter Home', child: const Text('AppShield Flutter Home')),
+                      Semantics(label: 'Counter: $_counter', child: Text('Counter: $_counter')),
+                      Semantics(label: _assetText, child: Text(_assetText)),
+                      Semantics(label: _channelText, child: Text(_channelText)),
+                      Semantics(
+                        button: true,
+                        label: 'Increment Counter',
+                        child: ElevatedButton(
+                          onPressed: () => setState(() => _counter += 1),
+                          child: const Text('Increment Counter'),
                         ),
-                        child: const Text('Open Details'),
+                      ),
+                      Semantics(
+                        button: true,
+                        label: 'Open Details',
+                        child: ElevatedButton(
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(builder: (_) => const DetailsScreen()),
+                          ),
+                          child: const Text('Open Details'),
+                        ),
                       ),
                     ],
                   ),
@@ -192,10 +200,14 @@ jobs:
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Text('Second Screen Ready'),
-                      ElevatedButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('Go Back'),
+                      Semantics(label: 'Second Screen Ready', child: const Text('Second Screen Ready')),
+                      Semantics(
+                        button: true,
+                        label: 'Go Back',
+                        child: ElevatedButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          child: const Text('Go Back'),
+                        ),
                       ),
                     ],
                   ),
