@@ -4,7 +4,7 @@ set -euo pipefail
 VAL_ROOT="/tmp/appshield_flutter_ci"
 BT_JAR="$HOME/.appshield_cache/bundletool/bundletool-all-1.17.2.jar"
 PKG="com.appshield.fluttersample.ci_flutter_sample"
-ACT="${PKG}/.MainActivity"
+ACT=".MainActivity"
 
 run_checks() {
   local label="$1"

@@ -144,7 +144,7 @@ def measure_build_matrix(
         work = out_dir / f"orig_{name}"
         if work.exists():
             shutil.rmtree(work)
-        shutil.copytree(src, work)
+        shutil.copytree(src, work, symlinks=True)
         gradle_cwd = work / gradle_cwd_sub if gradle_cwd_sub else work
 
         # Warm dependency caches outside measured runs
@@ -152,6 +152,12 @@ def measure_build_matrix(
             [gradle_cmd, "--no-daemon", "assembleRelease", "bundleRelease"],
             cwd=gradle_cwd,
         )
+        orig_aab_files = sorted(
+            (gradle_cwd / "app" / "build" / "outputs" / "bundle" / "release").glob(
+                "*.aab"
+            )
+        )
+        orig_aab_bytes = orig_aab_files[0].stat().st_size if orig_aab_files else 0
 
         cfg_apk = _make_bench_cfg(
             out_dir=out_dir,
@@ -307,11 +313,6 @@ def measure_build_matrix(
             apksigner,
             zipalign,
         )
-        orig_aab = next(
-            (gradle_cwd / "app" / "build" / "outputs" / "bundle" / "release").glob(
-                "*.aab"
-            )
-        )
         prot_apk = _find_single_artifact(
             out_dir / f"prot_{name}_apk", "*-release-protected.apk"
         )
@@ -329,7 +330,7 @@ def measure_build_matrix(
                 "prot_apk_path": str(prot_apk),
                 "orig_apk_bytes": orig_signed_apk.stat().st_size,
                 "prot_apk_bytes": prot_apk.stat().st_size,
-                "orig_aab_bytes": orig_aab.stat().st_size,
+                "orig_aab_bytes": orig_aab_bytes,
                 "prot_aab_bytes": prot_aab.stat().st_size,
                 "orig_clean_build_ms": orig_clean_ms,
                 "orig_cached_build_ms": orig_cached_ms,
