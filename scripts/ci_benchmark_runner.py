@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,14 @@ def _timed(cmd: list[str], *, cwd: Path | None = None) -> float:
             f"Command failed ({proc.returncode}): {' '.join(cmd)} :: {tail}"
         )
     return round((time.perf_counter() - t0) * 1000.0, 2)
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(65536):
+            h.update(chunk)
+    return h.hexdigest().lower()
 
 
 def _find_single_artifact(directory: Path, pattern: str) -> Path:
@@ -156,8 +165,12 @@ def measure_build_matrix(
             (gradle_cwd / "app" / "build" / "outputs" / "bundle" / "release").glob(
                 "*.aab"
             )
+        ) or sorted(
+            (work / "build" / "app" / "outputs" / "bundle" / "release").glob("*.aab")
         )
-        orig_aab_bytes = orig_aab_files[0].stat().st_size if orig_aab_files else 0
+        orig_aab_path = orig_aab_files[0] if orig_aab_files else None
+        orig_aab_bytes = orig_aab_path.stat().st_size if orig_aab_path else 0
+        orig_aab_sha256 = _sha256(orig_aab_path) if orig_aab_path else ""
 
         cfg_apk = _make_bench_cfg(
             out_dir=out_dir,
@@ -329,9 +342,13 @@ def measure_build_matrix(
                 "orig_apk_path": str(orig_signed_apk),
                 "prot_apk_path": str(prot_apk),
                 "orig_apk_bytes": orig_signed_apk.stat().st_size,
+                "orig_apk_sha256": _sha256(orig_signed_apk),
                 "prot_apk_bytes": prot_apk.stat().st_size,
+                "prot_apk_sha256": _sha256(prot_apk),
                 "orig_aab_bytes": orig_aab_bytes,
+                "orig_aab_sha256": orig_aab_sha256,
                 "prot_aab_bytes": prot_aab.stat().st_size,
+                "prot_aab_sha256": _sha256(prot_aab),
                 "orig_clean_build_ms": orig_clean_ms,
                 "orig_cached_build_ms": orig_cached_ms,
                 "appshield_protect_apk_ms": protect_apk_ms,
