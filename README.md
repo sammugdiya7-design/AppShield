@@ -22,7 +22,7 @@ It is built for Android developers and security engineers who want verifiable R8
 
 ## Installation
 
-AppShield `0.4.0` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17+ (`JAVA_HOME`; JDK 21 recommended for Flutter `3.44.6` / AGP `9.0+` / React Native `0.89+`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+`, and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
+AppShield `0.5.0` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17+ (`JAVA_HOME`; JDK 21 recommended for Flutter `3.44.6` / AGP `9.0+` / React Native `0.89+`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+` (`8.9` for AGP `8.7.3` 16 KB AABs), and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
 
 Install from the release wheel (`v0.4.0` GitHub Pre-release, or previous [v0.3.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.3.0) / [v0.2.1](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.1) / [v0.2.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) / [v0.1.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0); PyPI is not published yet):
 

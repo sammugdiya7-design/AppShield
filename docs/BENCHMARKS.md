@@ -27,18 +27,17 @@ uv run python scripts/run_benchmarks.py --iterations 25 --out dist/benchmarks.js
 | Restart `TotalTime` (APK) | `1543 ms` | After `am force-stop`, `WaitTime: 1598 ms` |
 | `TOTAL PSS` / `TOTAL RSS` (APK) | `18856 KB` / `141728 KB` | Measured via `dumpsys meminfo com.appshield.nativefixture` |
 
-## Comparative CI Benchmarks (Measured, Run `51502892009`, `ubuntu-latest`, 3 runs)
+## Comparative CI Benchmarks (Measured, Run `51940548489`, `ubuntu-latest`, 3 runs)
 
-| Fixture | Orig APK (B) | Prot APK (B) | Delta | Orig Cached Build Median (ms) | Protect Median (ms) | Verify Median (ms) | Verify Exit Codes |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `java_sample` | `3,119` | `12,792` | `+9,673 B` (`+310.13%`) | `6,578.33` | `18,531.18` | `280.99` | `[0, 0, 0]` |
-| `native_jni` | `322,998` | `139,943` | `-183,055 B` (`-56.67%`) | `7,078.73` | `20,102.37` | `302.02` | `[1, 1, 1]` |
+| Fixture | Orig APK (B) | Prot APK (B) | Orig AAB (B) | Prot AAB (B) | Orig Cached Build Median (ms) | Protect APK Median (ms) | Verify APK Median (ms) | Orig Cold Start Median (ms) | Prot Cold Start Median (ms) | Orig PSS Median (KB) | Prot PSS Median (KB) | Verify Exit Codes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `java_sample` | `12,792` | `12,792` | `4,515` | `9,424` | `9,464.07` | `25,416.30` | `550.57` | `908.0` | `707.0` | `18,784` | `18,942` | `[0,0,0,0,0,0]` |
+| `kotlin_sample` | `21,657` | `25,753` | `16,120` | `21,803` | `10,350.11` | `31,694.17` | `543.87` | `821.0` | `736.0` | `19,212` | `19,417` | `[0,0,0,0,0,0]` |
+| `native_jni_agp87` | `344,828` | `140,028` | `254,547` | `120,020` | `10,133.17` | `28,427.36` | `608.99` | `872.0` | `816.0` | `19,454` | `19,522` | `[0,0,0,0,0,0]` |
+| `flutter_344` | `43,968,249` | `43,968,245` | `NOT_CAPTURED` | `44,271,384` | `14,462.78` | `75,171.15` | `1,015.25` | `1,847.0` | `1,723.0` | `58,067` | `61,737` | `[0,0,0,0,0,0]` |
 
-Raw runs:
-- `java_sample`: `orig_cached_build_ms=[9171.97, 6578.33, 6549.95]`, `appshield_protect_ms=[18587.46, 18531.18, 17513.35]`, `appshield_verify_ms=[282.59, 280.99, 275.85]`
-- `native_jni`: `orig_cached_build_ms=[9156.87, 7078.73, 6811.65]`, `appshield_protect_ms=[20102.37, 19740.29, 20572.05]`, `appshield_verify_ms=[302.02, 296.14, 306.21]`
-
-Note: `java_sample` grows because the System B AES-256-GCM String Vault runtime adds ~9.7 KB to a minimal 3.1 KB fixture. `native_jni` shrinks by 56.67% because native protection applies symbol stripping, `-fvisibility=hidden`, and `-Wl,--exclude-libs,ALL`.
+Clean build durations (single post-warmup run): `java_sample` `14,690.32 ms`, `kotlin_sample` `22,612.25 ms`, `native_jni_agp87` `18,062.74 ms`, `flutter_344` `48,346.79 ms`.
+Note: In run `51940548489`, `Benchmarks — React Native Android` completed Step 7 (build/verify measurements) in ~38 minutes and hit the 40-minute job timeout during Step 8; `timeout-minutes` has been raised to `60`. Small cold-start differences across 3 emulator runs reflect emulator scheduling variance, not a general runtime speedup claim.
 
 ## Measured vs. Unmeasured Metrics
 

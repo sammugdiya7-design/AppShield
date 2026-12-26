@@ -224,7 +224,7 @@ jobs:
   rn-benchmarks:
     name: Benchmarks — React Native Android (3 runs)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository

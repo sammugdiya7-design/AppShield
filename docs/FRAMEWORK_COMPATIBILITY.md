@@ -15,9 +15,22 @@ AppShield distinguishes **Android host protection** (R8, signing, ZIP alignment,
 | Toolchain / Framework | OS | JDK | Gradle | AGP | Kotlin | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Native Android Baseline** | Windows / Linux KVM | 17 | 8.2 | 8.2.2 | 1.9.22 | **Verified** (APK, AAB, `x86_64` runtime) |
-| **Native Android Modern** | Windows | 17 | 8.9 | 8.7.3 | 2.0.21 | **Verified** (APK, AAB, Compose build, `x86_64` runtime) |
-| **Flutter 3.44.6 (Dart 3.12.2)** | Windows / Linux KVM | 21 / 25 | 9.1.0 | 9.0.1 | 2.3.20 | **Verified** (APK & AAB `appshield protect`, `bundletool 1.17.2`, API 34 `x86_64` emulator runtime) |
-| **React Native 0.89.1 (Node 24)** | Linux KVM | 21 | 9.4.1 | RN Gradle Plugin | 2.3.21 | **Verified** (APK & AAB `appshield protect`, `bundletool 1.17.2`, API 34 `x86_64` emulator runtime) |
+| **Native Android Modern** | Windows / Linux KVM | 17 | 8.9 | 8.7.3 | 2.0.21 | **Verified** (APK, AAB, Compose build, 16 KB `universal.apk` across `arm64-v8a` & `x86_64`, `emu64xa16k` runtime) |
+| **Flutter 3.44.6 (Dart 3.12.2)** | Windows / Linux KVM | 21 / 25 | 9.1.0 | 9.0.1 | 2.3.20 | **Verified** (APK & AAB `appshield protect`, `bundletool 1.17.2`, UI Automator functional suite on API 34 `x86_64`) |
+| **React Native 0.89.1 (Node 24)** | Linux KVM | 21 | 9.4.1 | RN Gradle Plugin | 2.3.21 | **Verified** (APK & AAB `appshield protect`, `bundletool 1.17.2`, UI Automator functional suite on API 34 `x86_64`) |
+
+## Functional Framework Acceptance
+
+Both Flutter (`3.44.6`) and React Native (`0.89.1`) CI workflows execute a deterministic UI Automator suite (`scripts/ci_ui_assert.py`) against **Original release APK**, **AppShield-protected APK**, and **AppShield-protected AAB-derived APKs**, asserting:
+
+- Initial home screen & `Counter: 0`
+- Bundled JSON asset loading (`APPSHIELD_ASSET_OK` / `RN_ASSET_OK`)
+- Native bridge invocation (`MethodChannel` -> `FLUTTER_CHANNEL_OK:50`; `NativeModules.AppShieldBridge` -> `RN_NATIVE_MOD_OK:50`)
+- Interactive counter increment (`Counter: 0` -> `Counter: 1`)
+- Second-screen navigation (`Second Screen Ready`) and return navigation
+- Force-stop restart (`Counter: 0`) with zero `FATAL EXCEPTION`
+
+AppShield protects the Android host wrapper only; Dart AOT snapshots (`libapp.so`) and JavaScript/Hermes bundles (`index.android.bundle`) remain out of scope.
 
 ## Required Release Configuration & Limitations
 
