@@ -4,7 +4,7 @@
 
 | Version | Status | Notes |
 |---|---|---|
-| `0.5.0` | Development candidate (`v0.5.0-dev`) | SQLite authorization persistence, key registry integrity validation, Play Integrity readiness helper, physical ARM64 and 16 KB validation scripts/workflow; live hardware/16 KB runtime remains unverified |
+| `0.5.0` | Development candidate (`v0.5.0-dev`) | SQLite authorization persistence, key registry integrity validation, Play Integrity readiness helper, physical ARM64 validation script, API 35 `x86_64` 16 KB emulator runtime verified; physical ARM64 hardware runtime remains unverified |
 | `0.4.0` | Pre-release | Flutter (`3.44.6`) & React Native (`0.89.1`) Android host support, framework-aware discovery/reporting, dynamic-feature base-module Vault refinement; Dart AOT and JS/Hermes remain out of scope |
 | `0.3.0` | Pre-release | Production authorization policy, Play Integrity server interface, key lifecycle registry (`appshield keys`), and license renewal/inspection |
 | `0.2.1` | Pre-release | Hardened key permissions, evidence trust semantics, bounded ZIP/DEX parsing, clean Python 3.10+ packaging, Linux KVM Android runtime CI |
@@ -33,7 +33,7 @@ When reporting a vulnerability, please include:
 
 - AppShield **raises the work factor** for reverse engineering and provides **tamper detection signals**, but **does not guarantee** absolute protection or resistance against determined attackers.
 - Client-side protections running on user-controlled devices can be bypassed by patching bytecode/native binaries, hooking runtime APIs, or replacing embedded verification keys.
-- **Known High-Severity Architectural Boundary (`FND-SYS-E-01`)**: Offline ECDSA P-256 license verification (`AppShieldLicenseVerifier`) embeds only the public verification key in the APK. As verified in [docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md](docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md), an attacker who unpacks an APK, replaces both the embedded public key and expected signing certificate, and re-signs with a forged license can bypass client-only checks. Mitigating this requires deploying an external trusted authorization service (modeled locally by `appshield/server_auth.py`) and live Google Play Integrity verification, which are **not deployed/integrated** in `0.1.0`.
+- **Known High-Severity Architectural Boundary (`FND-SYS-E-01`)**: Offline ECDSA P-256 license verification (`AppShieldLicenseVerifier`) embeds only the public verification key in the APK. As verified in [docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md](docs/SYSTEM_F_INDEPENDENT_SECURITY_AUDIT.md), an attacker who unpacks an APK, replaces both the embedded public key and expected signing certificate, and re-signs with a forged license can bypass client-only checks. Mitigating this requires deploying an external trusted authorization service (modeled locally by `appshield/server_auth.py` and `appshield/auth_store.py`) and live Google Play Integrity verification, which are **not hosted/integrated with live Google credentials** in local-only AppShield.
 - **Known Medium-Severity Boundary (`FND-SYS-D-01`)**: System D's XOR-split HMAC shares inside `AppShieldRuntimeDefense.java` are obfuscated and recoverable from DEX bytecode.
 
 ## Key Management & Evidence Trust Boundaries

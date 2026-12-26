@@ -51,7 +51,7 @@ Artifact SHA-256 verification (distinct hashes confirm zero reuse across all 5 a
 | `sqlite_auth_challenge_roundtrip` | Measured by `scripts/run_benchmarks.py` | Local SQLite WAL `store_challenge` + `consume_challenge` roundtrip in ms. |
 | `play_integrity_payload_eval` | Measured by `scripts/run_benchmarks.py` | Pure-Python policy evaluation of a synthetic `tokenPayloadExternal` payload. |
 | `key_registry_integrity_check` | Measured by `scripts/run_benchmarks.py` | Registry structural, lineage, and public-only hygiene validation. |
-| Protected Android APK/AAB build overhead | `NOT_MEASURED` in v0.5.0 | Requires repeatable baseline vs. protected Gradle build runs on a clean host. |
-| On-device cold start / memory overhead | `NOT_MEASURED` in v0.5.0 | Requires a physical ARM64 device or booted KVM emulator running baseline and protected APKs. |
+| Protected Android APK/AAB build overhead | Measured in CI (`Run 51971440306`) | 3-run comparative Gradle/protect/verify timings across 5 apps on `ubuntu-latest`. |
+| On-device cold start / memory overhead | Measured on `x86_64` API 34 & 16 KB API 35 emulators | `emu64xa16k` & API 34 KVM `TotalTime` and `TOTAL PSS`/`RSS`; physical ARM64 hardware remains unmeasured. |
 
 AppShield does not fabricate device or Gradle build benchmark numbers.

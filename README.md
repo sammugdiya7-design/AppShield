@@ -22,14 +22,16 @@ It is built for Android developers and security engineers who want verifiable R8
 
 ## Installation
 
-AppShield `0.5.0` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17+ (`JAVA_HOME`; JDK 21 recommended for Flutter `3.44.6` / AGP `9.0+` / React Native `0.89+`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+` (`8.9` for AGP `8.7.3` 16 KB AABs), and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
+AppShield `0.5.0` (unreleased development candidate on `v0.5.0-dev`) requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17+ (`JAVA_HOME`; JDK 21 recommended for Flutter `3.44.6` / AGP `9.0+` / React Native `0.89+`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+` (`8.9` for AGP `8.7.3` 16 KB AABs), and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
 
-Install from the release wheel (`v0.4.0` GitHub Pre-release, or previous [v0.3.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.3.0) / [v0.2.1](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.1) / [v0.2.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) / [v0.1.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0); PyPI is not published yet):
+The latest publicly downloadable GitHub pre-release is [`v0.4.0`](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.4.0) (previous releases: [v0.3.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.3.0) / [v0.2.1](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.1) / [v0.2.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) / [v0.1.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0); PyPI is not published yet). To install the `0.5.0` development candidate from a local clone or built wheel:
 
 ```powershell
-python -m venv .venv
+py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install appshield-0.4.0-py3-none-any.whl
+pip install -e .
+# Or from a built wheelhouse (include pyyaml for offline --no-index):
+pip install dist/appshield-0.5.0-py3-none-any.whl
 ```
 
 To check offline Gradle/ASM/bundletool caches or bootstrap them with explicit network authorization and checksum verification:
@@ -130,16 +132,18 @@ appshield verify dist/protected/sample_app-release-protected.apk \
   -c appshield.yaml \
   -m mapping.txt \
   --evidence dist/protected/sample_app-release-protected.evidence.json \
-  --evidence-public-key keys/evidence_public.pem
+  --evidence-public-key keys/evidence_public.pem \
+  --strict
 
 appshield verify dist/protected/sample_app-release-protected.aab \
   -c appshield.yaml \
   -m mapping.txt \
   --evidence dist/protected/sample_app-release-protected.evidence.json \
-  --evidence-public-key keys/evidence_public.pem
+  --evidence-public-key keys/evidence_public.pem \
+  --strict
 ```
 
-An unsigned `.evidence.json` sidecar provides integrity binding (`apk_sha256`) to the exact artifact, not cryptographic authenticity, and is reported as `UNVERIFIED_SIDECAR` (advisory `STATIC_PASSED` exit code `0`, never `Verified Protected Release: YES`). To verify authenticity, sign the evidence bundle (`--evidence-signing-key` on `protect`, or `appshield evidence sign`) and pass a separately trusted ECDSA P-256 public key via `--evidence-public-key`. Checks that require build-session-only secrets (such as the ephemeral runtime HMAC key) are reported honestly as missing rather than faked.
+In default mode, an unsigned `.evidence.json` sidecar binds only SHA-256 integrity (`apk_sha256`), not cryptographic authenticity: `appshield verify` reports `Evidence authenticity: UNVERIFIED`, `Protected release verified: NO`, `Result: ADVISORY` (exit `0` when advisory static checks pass). Pass `--strict` to require trusted `AUTHENTICATED` evidence (`--evidence-signing-key` on `protect`, or `appshield evidence sign`, plus `--evidence-public-key` on `verify`) and exit non-zero whenever evidence is missing, unauthenticated, invalid, or incomplete. Checks that require build-session-only secrets (such as the ephemeral runtime HMAC key) are reported honestly as missing rather than faked.
 
 ## Compatibility
 
@@ -161,13 +165,13 @@ Client-side protections running on user-controlled devices raise the reverse-eng
 - **Public-key replacement (`FND-SYS-E-01`, high)**: In client-only offline builds, an attacker can unpack the APK, replace the embedded ECDSA public key and expected signing certificate, re-sign the APK, and forge a matching license. Closing this requires deploying an external trusted authorization server and platform attestation.
 - **Client-side key shares (`FND-SYS-D-01`, medium)**: XOR-split HMAC and asset-vault shares embedded in DEX bytecode are obfuscated consistency checks, not hardware secrets.
 - **Server authorization & Play Integrity**: `appshield/server_auth.py` is a locally testable reference service, not a hosted production backend; hosted production authorization and live Google Play Integrity API verification remain unvalidated without external Play Console + Google Cloud credentials.
-- **Unverified environments & deferred key hardware**: Physical ARM64 hardware runtime, genuine 16 KB (`ps16k`) Android kernel runtime, live Frida instrumentation resistance, numeric constant obfuscation, and hardware-backed key management (`FR-022`) remain deferred.
+- **Unverified environments & deferred key hardware**: Physical ARM64 hardware runtime (genuine 16 KB `x86_64` API 35 emulator runtime and modern AGP `8.7.3` alignment are verified, while legacy AGP `8.2.2` requires toolchain upgrade for 16 KB packaging), live Frida instrumentation resistance, numeric constant obfuscation, and hardware-backed key management (`FR-022`) remain deferred.
 
 ## Documentation
 
 - [docs/EXAMPLES.md](docs/EXAMPLES.md) — End-to-end configuration, profiles, and troubleshooting
-- [docs/PRODUCTION_DEPLOYMENT.md](docs/PRODUCTION_DEPLOYMENT.md) — Authorization server, Play Integrity, key lifecycle, and `v0.2.1` migration
-- [docs/REQUIREMENTS_TRACEABILITY_V030.md](docs/REQUIREMENTS_TRACEABILITY_V030.md) — PRD requirements traceability matrix
+- [docs/PRODUCTION_DEPLOYMENT.md](docs/PRODUCTION_DEPLOYMENT.md) — Authorization server, Play Integrity, key lifecycle, and migration
+- [docs/REQUIREMENTS_TRACEABILITY_V050.md](docs/REQUIREMENTS_TRACEABILITY_V050.md) — PRD requirements traceability matrix
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Technical architecture and subsystem boundaries
 - [PRD.md](PRD.md) — Product requirements and completion status
 - [CHANGELOG.md](CHANGELOG.md) — Release history

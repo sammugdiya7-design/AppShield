@@ -503,7 +503,7 @@ Before AppShield can be tagged as a stable v1.0 release or distributed on PyPI, 
 3. **Empirical DEX Verification**: Verified absence of original classes and verified presence of renamed classes confirmed in actual compiled bytecode.
 4. **Real Runtime Validation**: The protected APK must install and execute cleanly on both an Android emulator (API 31+) and at least one physical Android hardware device without runtime exceptions.
 5. **Adversarial Audit**: The output binary must be subjected to automated JADX decompilation, proving that core protected logic cannot be recovered via default decompilation.
-6. **Clean Toolchain & CI**: Zero failing tests, >=90% test coverage, zero Ruff linter errors, zero Mypy type errors, zero Bandit security vulnerabilities, and verified wheel packaging.
+6. **Clean Toolchain & CI**: Zero failing tests, `>=90%` v1.0 target test coverage (`pyproject.toml` currently enforces `80%` during `0.x` development; actual `85.56%+`), zero Ruff linter errors, zero Mypy type errors, zero Bandit security vulnerabilities, and verified wheel packaging.
 7. **Documentation Accuracy**: All documentation (`README.md`, `ARCHITECTURE.md`, `MEMORY.md`, `PRD.md`) accurately reflects implemented functionality with zero inflated claims.
 
 ---

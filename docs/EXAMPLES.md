@@ -1,15 +1,17 @@
 # AppShield Quick-Start Examples
 
-This guide walks through installing AppShield `0.3.0`, checking your toolchain, generating an offline ECDSA P-256 license, protecting an Android Gradle project, and verifying the resulting APK or AAB.
+This guide walks through installing the AppShield `0.5.0` development candidate (or latest public [`v0.4.0`](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.4.0) pre-release), checking your toolchain, generating an offline ECDSA P-256 license, protecting an Android Gradle project, and verifying the resulting APK or AAB.
 
 ---
 
 ## 1. Install and Verify Environment
 
 ```powershell
-python -m venv .venv
+py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install --no-index --find-links .\dist appshield-0.3.0-py3-none-any.whl
+pip install -e .
+# Or install from a prepared offline wheelhouse containing appshield + pyyaml:
+pip install --no-index --find-links .\wheelhouse appshield
 
 appshield --version
 appshield info
@@ -102,11 +104,11 @@ licensing:
 appshield protect -c appshield.yaml --profile maximum --output-dir dist/protected --mapping-out mapping.txt --native-symbols-out native_symbols
 appshield protect -c appshield.yaml --format aab --output-dir dist/protected --mapping-out mapping.txt --native-symbols-out native_symbols
 
-# Optional: sign portable evidence bundle and verify with separately trusted public key
+# Optional: sign portable evidence bundle and verify strictly with separately trusted public key
 appshield protect -c appshield.yaml --format aab --evidence-signing-key keys/evidence_private.pem --output-dir dist/protected --mapping-out mapping.txt --native-symbols-out native_symbols
 appshield evidence sign --evidence dist/protected/native_jni_sample-release-protected.evidence.json --private-key keys/evidence_private.pem --overwrite
-appshield verify dist/protected/native_jni_sample-release-protected.apk -c appshield.yaml -m mapping.txt --evidence dist/protected/native_jni_sample-release-protected.evidence.json --evidence-public-key keys/evidence_public.pem
-appshield verify dist/protected/native_jni_sample-release-protected.aab -c appshield.yaml -m mapping.txt --evidence dist/protected/native_jni_sample-release-protected.evidence.json --evidence-public-key keys/evidence_public.pem
+appshield verify dist/protected/native_jni_sample-release-protected.apk -c appshield.yaml -m mapping.txt --evidence dist/protected/native_jni_sample-release-protected.evidence.json --evidence-public-key keys/evidence_public.pem --strict
+appshield verify dist/protected/native_jni_sample-release-protected.aab -c appshield.yaml -m mapping.txt --evidence dist/protected/native_jni_sample-release-protected.evidence.json --evidence-public-key keys/evidence_public.pem --strict
 ```
 
 ---
@@ -116,16 +118,19 @@ appshield verify dist/protected/native_jni_sample-release-protected.aab -c appsh
 - **Missing Offline Gradle/Kotlin Cache**: Run `appshield doctor --project-dir <dir>`. For a first-time warm-up of uncached R8 or Kotlin dependencies, explicitly pass `--allow-network-dependencies` to `appshield protect`.
 - **Stale Evidence Bundle**: `appshield verify` hashes the APK and rejects `.evidence.json` files whose `apk_sha256` does not match; re-run `appshield protect` to regenerate matching evidence.
 - **Upgrade / Uninstall**:
+
 ```powershell
-pip install --upgrade --no-index --find-links .\dist appshield-0.3.0-py3-none-any.whl
+pip install --upgrade -e .
 pip uninstall -y appshield
 ```
+
+```bash
 # Protect offline while retaining R8 mapping and unstripped native symbols privately
 appshield protect -c appshield.yaml \
   --mapping-out "$HOME/.appshield/mappings/native_jni_sample/mapping.txt" \
   --native-symbols-out "$HOME/.appshield/symbols/native_jni_sample"
 
-# Independently verify the protected APK
+# Advisory static verification (default) vs strict authenticated verification (--strict)
 appshield verify dist/protected/native_jni_sample-release-protected.apk \
   -c appshield.yaml \
   -m "$HOME/.appshield/mappings/native_jni_sample/mapping.txt" \
@@ -133,6 +138,7 @@ appshield verify dist/protected/native_jni_sample-release-protected.apk \
 ```
 
 ### Interpreting Output
-- `Protected Release Verified : YES` (`is_verified_protected: true`) confirms build completion, R8 symbol renaming (`CHK-SYM-01`), APK structure (`CHK-APK-01`), signature (`CHK-SIG-01`), alignment (`CHK-ALN-01`), and all enabled mandatory checks passed.
-- `Runtime Defense (Sys D)` and `Licensing (Sys E)` report `ARTIFACT_VERIFIED_RUNTIME_NOT_EXECUTED` after build; runtime execution requires launching the APK on an Android device or emulator.
-- `16 KB Page-Size (Sys C5)` reports `STATIC_AND_PACKAGING_VERIFIED_RUNTIME_NOT_VERIFIED` until tested on a 16 KB kernel device/image.
+- `Protected release verified: YES` / `Verified Protected Release: YES` / `Result: VERIFIED` (`is_verified_protected: true`) confirms build completion, R8 symbol renaming (`CHK-SYM-01`), APK/AAB structure, signature (`CHK-SIG-01`), alignment (`CHK-ALN-01`), authenticated evidence, and all enabled mandatory checks passed.
+- `Result: ADVISORY` (`Evidence authenticity: UNVERIFIED` or `MISSING`, `Protected release verified: NO`) means static checks passed on an unsigned sidecar or without an authenticated build session; use `--strict` in CI to require `AUTHENTICATED` evidence (`exit 1` otherwise).
+- `Runtime execution: NOT VERIFIED` (`Runtime Defense (Sys D)` / `Licensing (Sys E)` = `ARTIFACT_VERIFIED_RUNTIME_NOT_EXECUTED`) means runtime execution requires launching the APK on an Android device or emulator.
+- `16 KB Page-Size (Sys C5)` verifies ELF `PT_LOAD`, `PT_GNU_RELRO`, and ZIP 16 KB alignment statically; genuine API 35 `x86_64` 16 KB emulator runtime is verified in CI for modern AGP `8.7.3+`, while physical ARM64 runtime remains unverified.
