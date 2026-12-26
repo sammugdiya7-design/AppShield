@@ -267,6 +267,7 @@ def measure_build_matrix(
                         str(ev_apk),
                         "--evidence-public-key",
                         str(ev_pub),
+                        "--strict",
                     ]
                 )
             )
@@ -307,6 +308,7 @@ def measure_build_matrix(
                         str(ev_aab),
                         "--evidence-public-key",
                         str(ev_pub),
+                        "--strict",
                     ]
                 )
             )

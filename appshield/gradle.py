@@ -16,6 +16,7 @@ import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 # Safe environment variables preserved across platforms
 PRESERVED_ENV_VARS_COMMON = {
@@ -325,10 +326,15 @@ def get_wrapper_distribution_version(
 
 def check_gradle_cache_dependencies(
     gradle_user_home: Path | None = None,
-) -> dict[str, bool]:
+) -> dict[str, Any]:
     """
     Check if essential AGP and R8 dependencies are present in the Gradle dependency cache.
     Does not issue network requests.
+
+    Distinguishes:
+      - AVAILABLE: Direct `com.android.tools:r8` or AGP-managed `com.android.tools.build:builder` found.
+      - UNKNOWN: AGP plugin (`com.android.tools.build:gradle`) is cached, but R8/builder layout is inconclusive.
+      - NOT_FOUND: Neither AGP nor R8 artifacts are cached.
     """
     home = gradle_user_home or (
         Path(os.environ["GRADLE_USER_HOME"])
@@ -340,15 +346,43 @@ def check_gradle_cache_dependencies(
         return {
             "agp_cached": False,
             "r8_cached": False,
+            "agp_status": "NOT_FOUND",
+            "r8_status": "NOT_FOUND",
+            "r8_source": None,
             "cache_dir_exists": False,
         }
 
     agp_dir = cache_modules_dir / "com.android.tools.build" / "gradle"
     r8_dir = cache_modules_dir / "com.android.tools" / "r8"
+    builder_dir = cache_modules_dir / "com.android.tools.build" / "builder"
+
+    agp_cached = agp_dir.is_dir() and any(agp_dir.iterdir())
+    direct_r8 = r8_dir.is_dir() and any(r8_dir.iterdir())
+    agp_builder = agp_cached and builder_dir.is_dir() and any(builder_dir.iterdir())
+
+    if direct_r8:
+        r8_cached = True
+        r8_status = "AVAILABLE"
+        r8_source: str | None = "com.android.tools:r8"
+    elif agp_builder:
+        r8_cached = True
+        r8_status = "AVAILABLE"
+        r8_source = "AGP-managed (com.android.tools.build:builder)"
+    elif agp_cached:
+        r8_cached = False
+        r8_status = "UNKNOWN"
+        r8_source = None
+    else:
+        r8_cached = False
+        r8_status = "NOT_FOUND"
+        r8_source = None
 
     return {
-        "agp_cached": agp_dir.is_dir() and any(agp_dir.iterdir()),
-        "r8_cached": r8_dir.is_dir() and any(r8_dir.iterdir()),
+        "agp_cached": agp_cached,
+        "r8_cached": r8_cached,
+        "agp_status": "AVAILABLE" if agp_cached else "NOT_FOUND",
+        "r8_status": r8_status,
+        "r8_source": r8_source,
         "cache_dir_exists": True,
     }
 

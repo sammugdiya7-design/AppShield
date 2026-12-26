@@ -167,7 +167,7 @@ def run_doctor_checks(
             )
         )
 
-    # 3. JAVA_HOME environment variable
+    # 3. JAVA_HOME environment variable (with Android Studio JBR hint)
     java_home = os.environ.get("JAVA_HOME")
     if java_home and Path(java_home).is_dir():
         java_exe = Path(java_home) / "bin" / ("java.exe" if os.name == "nt" else "java")
@@ -198,6 +198,24 @@ def run_doctor_checks(
                 )
             )
     else:
+        jbr_candidates = (
+            [
+                Path(os.environ["ProgramFiles"]) / "Android" / "Android Studio" / "jbr"
+                for _ in [0]
+                if os.environ.get("ProgramFiles")
+            ]
+            if os.name == "nt"
+            else [Path("/Applications/Android Studio.app/Contents/jbr/Contents/Home")]
+        )
+        found_jbr = next(
+            (p for p in jbr_candidates if (p / "bin").is_dir()),
+            None,
+        )
+        jbr_hint = (
+            f" Found Android Studio JBR at '{found_jbr}'."
+            if found_jbr is not None
+            else ""
+        )
         reports.append(
             ToolReport(
                 name="JAVA_HOME Variable",
@@ -205,13 +223,34 @@ def run_doctor_checks(
                 version=None,
                 target_version="Points to OpenJDK 17 directory",
                 required=True,
-                remediation_hint="Set JAVA_HOME environment variable pointing to your OpenJDK 17 installation directory.",
+                remediation_hint=(
+                    "Set JAVA_HOME environment variable pointing to your OpenJDK 17 installation directory."
+                    + jbr_hint
+                ),
                 validated_live=False,
             )
         )
 
-    # 4. Android SDK (ANDROID_HOME or ANDROID_SDK_ROOT)
-    android_home = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    # 4. Android SDK (ANDROID_HOME -> ANDROID_SDK_ROOT -> local.properties -> OS default)
+    env_home = os.environ.get("ANDROID_HOME")
+    env_root = os.environ.get("ANDROID_SDK_ROOT")
+    android_home = env_home or env_root
+    sdk_source = (
+        "ANDROID_HOME" if env_home else ("ANDROID_SDK_ROOT" if env_root else "")
+    )
+    conflict_hint = ""
+    if (
+        env_home
+        and env_root
+        and Path(env_home).is_dir()
+        and Path(env_root).is_dir()
+        and Path(env_home).resolve() != Path(env_root).resolve()
+    ):
+        conflict_hint = (
+            f"Note: ANDROID_HOME ('{env_home}') and ANDROID_SDK_ROOT ('{env_root}') "
+            "point to different directories; using ANDROID_HOME."
+        )
+
     android_sdk_dir: Path | None = None
     if android_home and Path(android_home).is_dir():
         android_sdk_dir = Path(android_home)
@@ -219,26 +258,87 @@ def run_doctor_checks(
             ToolReport(
                 name="Android SDK (ANDROID_HOME)",
                 is_available=True,
-                version=android_home,
+                version=(
+                    android_home
+                    if sdk_source == "ANDROID_HOME"
+                    else f"{android_home} (via {sdk_source})"
+                ),
                 target_version="Android SDK Directory",
                 required=True,
-                remediation_hint="",
+                remediation_hint=conflict_hint,
                 path=android_home,
                 validated_live=False,
             )
         )
     else:
-        reports.append(
-            ToolReport(
-                name="Android SDK (ANDROID_HOME)",
-                is_available=False,
-                version=None,
-                target_version="Android SDK Directory",
-                required=True,
-                remediation_hint="Set ANDROID_HOME environment variable pointing to your Android SDK installation directory.",
-                validated_live=False,
+        fallback_sdk: Path | None = None
+        fallback_source = ""
+        if project_dir is not None:
+            local_props = project_dir / "local.properties"
+            if local_props.is_file():
+                try:
+                    for raw_line in local_props.read_text(
+                        encoding="utf-8"
+                    ).splitlines():
+                        line = raw_line.strip()
+                        if line.startswith("sdk.dir="):
+                            raw_sdk = (
+                                line.split("=", 1)[1]
+                                .strip()
+                                .replace("\\\\", "\\")
+                                .replace("\\:", ":")
+                            )
+                            cand_lp = Path(raw_sdk)
+                            if cand_lp.is_dir():
+                                fallback_sdk = cand_lp
+                                fallback_source = "local.properties"
+                            break
+                except OSError:
+                    pass
+        if fallback_sdk is None and os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+            win_cand = Path(os.environ["LOCALAPPDATA"]) / "Android" / "Sdk"
+            if win_cand.is_dir():
+                fallback_sdk = win_cand
+                fallback_source = "LOCALAPPDATA"
+        elif fallback_sdk is None and os.name != "nt" and os.environ.get("HOME"):
+            for unix_cand in (
+                Path(os.environ["HOME"]) / "Android" / "Sdk",
+                Path(os.environ["HOME"]) / "Library" / "Android" / "sdk",
+            ):
+                if unix_cand.is_dir():
+                    fallback_sdk = unix_cand
+                    fallback_source = "HOME"
+                    break
+
+        if fallback_sdk is not None:
+            android_sdk_dir = fallback_sdk
+            reports.append(
+                ToolReport(
+                    name="Android SDK (ANDROID_HOME)",
+                    is_available=True,
+                    version=f"{fallback_sdk} (discovered via {fallback_source}; ANDROID_HOME unset)",
+                    target_version="Android SDK Directory",
+                    required=True,
+                    remediation_hint=(
+                        f"Discovered SDK at '{fallback_sdk}' via {fallback_source}; "
+                        f"export ANDROID_HOME='{fallback_sdk}' for consistent Gradle CLI runs."
+                    ),
+                    path=str(fallback_sdk),
+                    validated_live=False,
+                )
             )
-        )
+        else:
+            reports.append(
+                ToolReport(
+                    name="Android SDK (ANDROID_HOME)",
+                    is_available=False,
+                    version=None,
+                    target_version="Android SDK Directory",
+                    required=True,
+                    remediation_hint="Set ANDROID_HOME environment variable pointing to your Android SDK installation directory.",
+                    validated_live=False,
+                )
+            )
 
     # 5. Android SDK Platform (34+)
     platform_installed = False
@@ -843,12 +943,31 @@ def get_offline_dependency_cache_reports(
 
     agp_cached = bool(cache_info.get("agp_cached", False))
     r8_cached = bool(cache_info.get("r8_cached", False))
+    r8_status = str(
+        cache_info.get("r8_status") or ("AVAILABLE" if r8_cached else "NOT_FOUND")
+    )
+    r8_source = cache_info.get("r8_source")
+
+    if r8_status == "AVAILABLE":
+        r8_ver = (
+            f"AVAILABLE ({r8_source})" if r8_source else "AVAILABLE (offline-ready)"
+        )
+        r8_hint = ""
+    elif r8_status == "UNKNOWN":
+        r8_ver = "UNKNOWN (AGP cached; standalone R8/builder layout unrecognized)"
+        r8_hint = (
+            "AGP is cached, but standalone com.android.tools:r8 or builder was not found; "
+            "run 'appshield protect --allow-network-dependencies' if an offline build fails."
+        )
+    else:
+        r8_ver = None
+        r8_hint = "R8 compiler artifacts not found in local Gradle cache; run first build with '--allow-network-dependencies' or pre-populate cache."
 
     return [
         ToolReport(
             name="Gradle Offline Cache (AGP)",
             is_available=agp_cached,
-            version="Cached locally (offline-ready)" if agp_cached else None,
+            version="AVAILABLE (offline-ready)" if agp_cached else None,
             target_version="com.android.tools.build:gradle",
             required=False,
             remediation_hint=(
@@ -862,14 +981,10 @@ def get_offline_dependency_cache_reports(
         ToolReport(
             name="Gradle Offline Cache (R8)",
             is_available=r8_cached,
-            version="Cached locally (offline-ready)" if r8_cached else None,
-            target_version="com.android.tools:r8",
+            version=r8_ver,
+            target_version="com.android.tools:r8 / AGP builder",
             required=False,
-            remediation_hint=(
-                ""
-                if r8_cached
-                else "R8 compiler artifacts not found in local Gradle cache; run first build with '--allow-network-dependencies' or pre-populate cache."
-            ),
+            remediation_hint=r8_hint,
             path=cache_path if cache_info.get("cache_dir_exists") else None,
             validated_live=False,
         ),

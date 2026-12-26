@@ -403,9 +403,8 @@ def discover_native_toolchain(
                 status="MISSING",
                 required=native_compilation_requested,
                 detail=(
-                    f"No NDK installed under '<SDK>/ndk/<revision>'. "
-                    f"Current future LTS candidate: {RECOMMENDED_NDK_CANDIDATE_LABEL} "
-                    f"({RECOMMENDED_NDK_CANDIDATE_REVISION}); C2 must verify AGP/Gradle compatibility first."
+                    "No NDK installed under '<SDK>/ndk/<revision>'. "
+                    f"Install Android NDK (e.g., sdkmanager 'ndk;{RECOMMENDED_NDK_CANDIDATE_REVISION}') if building native C/C++ code."
                 ),
             )
         )
@@ -680,9 +679,8 @@ def discover_native_toolchain(
 
     notes = [
         (
-            f"Native toolchain discovery is informational offline; current future NDK LTS "
-            f"candidate is {RECOMMENDED_NDK_CANDIDATE_LABEL} ({RECOMMENDED_NDK_CANDIDATE_REVISION}), "
-            "pending C2 AGP/Gradle compatibility verification."
+            f"Native toolchain discovery is informational offline; verified NDK baseline is "
+            f"{RECOMMENDED_NDK_CANDIDATE_LABEL} ({RECOMMENDED_NDK_CANDIDATE_REVISION})."
         )
     ]
     if not native_compilation_requested:

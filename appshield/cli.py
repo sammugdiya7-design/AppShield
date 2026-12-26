@@ -214,6 +214,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Authorize overwriting existing destination files.",
     )
+    verify_parser.add_argument(
+        "--strict",
+        action="store_true",
+        default=False,
+        help="Require trusted authenticated evidence and full mandatory check completion (exit 1 otherwise).",
+    )
 
     # 5. license (System E developer-side offline ECDSA P-256 workflow)
     lic_parser = subparsers.add_parser(
@@ -837,6 +843,7 @@ def cmd_verify(
     overwrite: bool = False,
     evidence_file: Path | None = None,
     evidence_public_key: Path | None = None,
+    strict: bool = False,
 ) -> int:
     """Handle `appshield verify` command."""
     print("AppShield Verify: Inspecting artifact and running objective checks...")
@@ -1080,10 +1087,20 @@ def cmd_verify(
         report,
         verification_config,
         require_build_check=False,
+        strict=strict,
     )
 
+    print()
+    print(f"Static checks: {policy.static_checks_status}")
+    print(f"Evidence authenticity: {policy.evidence_authenticity}")
+    print(
+        f"Protected release verified: {'YES' if policy.protected_release_verified else 'NO'}"
+    )
+    print(f"Runtime execution: {policy.runtime_execution_status.replace('_', ' ')}")
+    print(f"Result: {policy.result_label}")
+
     if policy.status_label == "PROTECTED":
-        print(f"\nVerification Status: {report.verification_status}")
+        print(f"Verification Status: {report.verification_status}")
         print(
             f"  - Symbol Obfuscation (R8)    : {'YES' if report.is_symbol_verified else 'NO'}"
         )
@@ -1091,12 +1108,12 @@ def cmd_verify(
         print(f"  - Protection Tier            : {report.protection_tier}")
         print("Verified Protected Release: YES")
     elif policy.status_label == "STATIC_PASSED":
-        print(f"\nVerification Status: STATIC CHECKS PASSED — {policy.message}")
+        print(f"Verification Status: STATIC CHECKS PASSED — {policy.message}")
         print(f"  - Vault Protection (System B): {report.vault_verification_status}")
     elif policy.status_label == "UNVERIFIED":
-        print(f"\nVerification Status: UNVERIFIED — {policy.message}")
+        print(f"Verification Status: UNVERIFIED — {policy.message}")
     else:
-        print(f"\nVerification Status: REJECTED — {policy.message}")
+        print(f"Verification Status: REJECTED — {policy.message}")
         print(f"  - Vault Protection (System B): {report.vault_verification_status}")
 
     print(f"Android Installation Ready: {report.installation_readiness_status}")
@@ -1430,6 +1447,7 @@ def main(args: list[str] | None = None) -> int:
             overwrite=parsed_args.overwrite,
             evidence_file=parsed_args.evidence,
             evidence_public_key=parsed_args.evidence_public_key,
+            strict=parsed_args.strict,
         )
     elif parsed_args.command == "license":
         return cmd_license(parsed_args)

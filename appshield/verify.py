@@ -184,6 +184,8 @@ class VerificationReport:
             return "VERIFIED"
         if vlt_chk is None:
             return "MISSING_EVIDENCE"
+        if vlt_chk.status == "PASS" and vlt_chk.outcome == "VERIFIED":
+            return "STATIC_VERIFIED_UNAUTHENTICATED"
         metric_lower = vlt_chk.observed_metric.lower()
         if "coverage" in metric_lower or "partial" in metric_lower:
             return "PARTIAL_COVERAGE"
@@ -230,6 +232,8 @@ class VerificationReport:
             return "VERIFIED"
         if nat_chk is None:
             return "MISSING_EVIDENCE"
+        if nat_chk.status == "PASS" and nat_chk.outcome == "VERIFIED":
+            return "STATIC_VERIFIED_UNAUTHENTICATED"
         metric_lower = nat_chk.observed_metric.lower()
         if "partial" in metric_lower or "coverage" in metric_lower:
             return "PARTIAL_COVERAGE"
@@ -272,6 +276,8 @@ class VerificationReport:
             return "VERIFIED"
         if jni_chk is None:
             return "MISSING_EVIDENCE"
+        if jni_chk.status == "PASS" and jni_chk.outcome == "VERIFIED":
+            return "STATIC_VERIFIED_UNAUTHENTICATED"
         metric_lower = jni_chk.observed_metric.lower()
         if "partial" in metric_lower or "incomplete" in metric_lower:
             return "PARTIAL_COVERAGE"
@@ -329,6 +335,8 @@ class VerificationReport:
             return "VERIFIED"
         if chk is None:
             return "MISSING_EVIDENCE"
+        if chk.status == "PASS" and chk.outcome == "VERIFIED":
+            return "STATIC_VERIFIED_UNAUTHENTICATED"
         if chk.status == "SKIPPED":
             return (
                 "DISCOVERY_ONLY"
@@ -495,10 +503,45 @@ class VerificationReport:
             return "REJECTED (Mandatory Check Failed or Skipped)"
         if any(c.status == "FAIL" for c in self.objective_checks):
             return "UNVERIFIED (Non-Mandatory Check Failed)"
+        evidence_prov = str(self.artifact.get("evidence_provenance", "IN_MEMORY"))
+        if evidence_prov == "UNVERIFIED_SIDECAR":
+            return "STATIC CHECKS PASSED (Advisory — Unauthenticated Sidecar Evidence)"
+        if evidence_prov == "MISSING":
+            return "STATIC CHECKS PASSED (Advisory — Evidence Bundle Missing)"
         bld_chk = checks_by_id.get("CHK-BLD-01")
-        if bld_chk is not None and bld_chk.status == "SKIPPED":
+        if bld_chk is not None and (
+            bld_chk.status == "SKIPPED"
+            or (
+                bld_chk.status == "INFO"
+                and bld_chk.details.get("has_build_result") is False
+            )
+        ):
             return "STATIC CHECKS PASSED (Build Session Not Attached)"
         return "REJECTED (Incomplete Mandatory Evidence)"
+
+    @property
+    def evidence_authenticity(self) -> str:
+        """Human/JSON authenticity classification derived from evidence_provenance."""
+        prov = str(self.artifact.get("evidence_provenance", "IN_MEMORY"))
+        if prov == "IN_MEMORY":
+            return "IN_MEMORY"
+        if prov == "AUTHENTICATED":
+            return "AUTHENTICATED"
+        if prov == "UNVERIFIED_SIDECAR":
+            return "UNVERIFIED"
+        return "MISSING"
+
+    @property
+    def runtime_execution_status(self) -> str:
+        """Whether runtime checks were actually executed on a device/emulator."""
+        if any(
+            c.check_id in ("CHK-RTD-01", "CHK-LIC-01")
+            and c.status == "PASS"
+            and bool(c.details.get("runtime_executed", False))
+            for c in self.objective_checks
+        ):
+            return "VERIFIED"
+        return "NOT_VERIFIED"
 
     @property
     def is_installation_ready(self) -> bool:
@@ -567,6 +610,8 @@ class VerificationReport:
             "protection_tier": self.protection_tier,
             "is_verified_protected": self.is_verified_protected,
             "verification_status": self.verification_status,
+            "evidence_authenticity": self.evidence_authenticity,
+            "runtime_execution_status": self.runtime_execution_status,
             "is_installation_ready": self.is_installation_ready,
             "installation_readiness_status": self.installation_readiness_status,
             "objective_checks": [asdict(c) for c in self.objective_checks],
@@ -4184,6 +4229,12 @@ class VerificationEngine:
         )
         vault_required = bool(dp_enabled or transform_expected or vault_applied)
         mandatory_ids = set(MANDATORY_ACCEPTANCE_CHECK_IDS)
+        if (
+            build_result is None
+            and evidence_provenance == "AUTHENTICATED"
+            and is_real_build
+        ):
+            mandatory_ids.discard("CHK-BLD-01")
         if artifact_kind == "aab":
             mandatory_ids.discard("CHK-APK-01")
             mandatory_ids.discard("CHK-ALN-01")

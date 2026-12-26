@@ -21,6 +21,25 @@ class VerificationPolicyResult:
     missing_or_failed_mandatory: list[str]
     non_mandatory_failures: list[str]
     message: str
+    static_checks_status: Literal["PASSED", "FAILED"] = "PASSED"
+    evidence_authenticity: Literal[
+        "IN_MEMORY", "AUTHENTICATED", "UNVERIFIED", "MISSING"
+    ] = "IN_MEMORY"
+    protected_release_verified: bool = False
+    runtime_execution_status: Literal["VERIFIED", "NOT_VERIFIED"] = "NOT_VERIFIED"
+    result_label: Literal["VERIFIED", "ADVISORY", "UNVERIFIED", "REJECTED"] = "REJECTED"
+
+
+def _map_evidence_authenticity(
+    evidence_prov: str,
+) -> Literal["IN_MEMORY", "AUTHENTICATED", "UNVERIFIED", "MISSING"]:
+    if evidence_prov == "IN_MEMORY":
+        return "IN_MEMORY"
+    if evidence_prov == "AUTHENTICATED":
+        return "AUTHENTICATED"
+    if evidence_prov == "UNVERIFIED_SIDECAR":
+        return "UNVERIFIED"
+    return "MISSING"
 
 
 def evaluate_verification_policy(
@@ -28,6 +47,7 @@ def evaluate_verification_policy(
     verification_config: VerificationConfig | None = None,
     *,
     require_build_check: bool = False,
+    strict: bool = False,
 ) -> VerificationPolicyResult:
     """
     Evaluate consistent protection and exit policy across `protect` and `verify`.
@@ -54,6 +74,18 @@ def evaluate_verification_policy(
             report.artifact.get("signature_type", "unsigned") != "unsigned",
         )
     )
+    evidence_prov = str(report.artifact.get("evidence_provenance", "IN_MEMORY"))
+    evidence_auth = _map_evidence_authenticity(evidence_prov)
+    runtime_exec: Literal["VERIFIED", "NOT_VERIFIED"] = (
+        "VERIFIED"
+        if any(
+            c.check_id in ("CHK-RTD-01", "CHK-LIC-01")
+            and c.status == "PASS"
+            and bool(c.details.get("runtime_executed", False))
+            for c in report.objective_checks
+        )
+        else "NOT_VERIFIED"
+    )
 
     if not ver_enabled:
         return VerificationPolicyResult(
@@ -66,6 +98,11 @@ def evaluate_verification_policy(
                 "Verification is disabled in configuration ('verification.enabled: false'); "
                 "mandatory protection checks were skipped and artifact is REJECTED."
             ),
+            static_checks_status="FAILED",
+            evidence_authenticity=evidence_auth,
+            protected_release_verified=False,
+            runtime_execution_status=runtime_exec,
+            result_label="REJECTED",
         )
 
     is_aab = report.artifact.get("artifact_kind") == "aab" or any(
@@ -141,6 +178,11 @@ def evaluate_verification_policy(
                 "Verification REJECTED: mandatory protection checks failed or were skipped "
                 f"({', '.join(missing_or_failed)}). 'fail_on_check_failure: false' cannot bypass mandatory checks."
             ),
+            static_checks_status="FAILED",
+            evidence_authenticity=evidence_auth,
+            protected_release_verified=False,
+            runtime_execution_status=runtime_exec,
+            result_label="REJECTED",
         )
 
     non_mandatory_failures = [
@@ -149,10 +191,10 @@ def evaluate_verification_policy(
         if c.status == "FAIL" and c.check_id not in applicable_mandatory
     ]
     if non_mandatory_failures:
-        exit_code = 1 if fail_on_failure else 0
+        exit_code = 1 if (fail_on_failure or strict) else 0
         suffix = (
             "failing per 'fail_on_check_failure: true'."
-            if fail_on_failure
+            if (fail_on_failure or strict)
             else "command exited 0 per 'fail_on_check_failure: false', but artifact remains UNVERIFIED and is NOT exported as protected."
         )
         return VerificationPolicyResult(
@@ -165,6 +207,11 @@ def evaluate_verification_policy(
                 "Verification UNVERIFIED: non-mandatory check(s) failed "
                 f"({', '.join(non_mandatory_failures)}); {suffix}"
             ),
+            static_checks_status="FAILED",
+            evidence_authenticity=evidence_auth,
+            protected_release_verified=False,
+            runtime_execution_status=runtime_exec,
+            result_label="REJECTED" if strict else "UNVERIFIED",
         )
 
     if report.is_verified_protected:
@@ -175,9 +222,32 @@ def evaluate_verification_policy(
             missing_or_failed_mandatory=[],
             non_mandatory_failures=[],
             message="Verified Protected Release: YES (all mandatory checks passed).",
+            static_checks_status="PASSED",
+            evidence_authenticity=evidence_auth,
+            protected_release_verified=True,
+            runtime_execution_status=runtime_exec,
+            result_label="VERIFIED",
         )
 
-    evidence_prov = str(report.artifact.get("evidence_provenance", "IN_MEMORY"))
+    if strict:
+        return VerificationPolicyResult(
+            command_exit_code=1,
+            status_label="REJECTED",
+            mandatory_checks_ok=True,
+            missing_or_failed_mandatory=[f"EVIDENCE:{evidence_prov}"],
+            non_mandatory_failures=[],
+            message=(
+                "Strict verification REJECTED: standalone protected-release verification requires "
+                f"trusted authenticated evidence (provenance={evidence_prov}); pass signed --evidence "
+                "and a trusted --evidence-public-key."
+            ),
+            static_checks_status="PASSED",
+            evidence_authenticity=evidence_auth,
+            protected_release_verified=False,
+            runtime_execution_status=runtime_exec,
+            result_label="REJECTED",
+        )
+
     if evidence_prov == "UNVERIFIED_SIDECAR":
         msg = (
             "Advisory static verification checks PASSED using an UNVERIFIED_SIDECAR "
@@ -201,4 +271,9 @@ def evaluate_verification_policy(
         missing_or_failed_mandatory=[],
         non_mandatory_failures=[],
         message=msg,
+        static_checks_status="PASSED",
+        evidence_authenticity=evidence_auth,
+        protected_release_verified=False,
+        runtime_execution_status=runtime_exec,
+        result_label="ADVISORY",
     )
