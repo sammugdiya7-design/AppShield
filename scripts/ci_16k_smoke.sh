@@ -36,19 +36,21 @@ run_jni_and_runtime_check() {
 
   log_diag "=== ${label}: install, launch, JNI, restart ==="
   adb install -r "$apk_path" 2>&1 | tee -a "$DIAG"
+  sleep 2
   adb logcat -c || true
 
   local launch_out pid1=""
-  for attempt in 1 2; do
-    launch_out="$(adb shell am start -W -n "${PKG}/${ACT}" | tr -d '\r')"
+  for attempt in 1 2 3; do
+    launch_out="$(adb shell am start -W -n "${PKG}/${ACT}" | tr -d '\r' || true)"
     log_diag "$launch_out"
-    echo "$launch_out" | grep -q "Status: ok"
-    sleep 3
-    pid1="$(adb shell pidof "$PKG" | tr -d '\r' || true)"
-    if [[ -n "$pid1" ]]; then
-      break
+    if echo "$launch_out" | grep -q "Status: ok"; then
+      sleep 3
+      pid1="$(adb shell pidof "$PKG" | tr -d '\r' || true)"
+      if [[ -n "$pid1" ]]; then
+        break
+      fi
     fi
-    log_diag "WARN: ${label} attempt ${attempt} had empty pidof (settling emulator); retrying..."
+    log_diag "WARN: ${label} attempt ${attempt} not yet running (settling emulator); retrying..."
     sleep 3
   done
   log_diag "${label}_PID1=${pid1}"
