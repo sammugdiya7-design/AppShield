@@ -27,17 +27,22 @@ uv run python scripts/run_benchmarks.py --iterations 25 --out dist/benchmarks.js
 | Restart `TotalTime` (APK) | `1543 ms` | After `am force-stop`, `WaitTime: 1598 ms` |
 | `TOTAL PSS` / `TOTAL RSS` (APK) | `18856 KB` / `141728 KB` | Measured via `dumpsys meminfo com.appshield.nativefixture` |
 
-## Comparative CI Benchmarks (Measured, Run `51940548489`, `ubuntu-latest`, 3 runs)
+## Comparative CI Benchmarks (Measured, Run `51971440306` on `d94b463`, `ubuntu-latest`, 3 runs)
 
-| Fixture | Orig APK (B) | Prot APK (B) | Orig AAB (B) | Prot AAB (B) | Orig Cached Build Median (ms) | Protect APK Median (ms) | Verify APK Median (ms) | Orig Cold Start Median (ms) | Prot Cold Start Median (ms) | Orig PSS Median (KB) | Prot PSS Median (KB) | Verify Exit Codes |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `java_sample` | `12,792` | `12,792` | `4,515` | `9,424` | `9,464.07` | `25,416.30` | `550.57` | `908.0` | `707.0` | `18,784` | `18,942` | `[0,0,0,0,0,0]` |
-| `kotlin_sample` | `21,657` | `25,753` | `16,120` | `21,803` | `10,350.11` | `31,694.17` | `543.87` | `821.0` | `736.0` | `19,212` | `19,417` | `[0,0,0,0,0,0]` |
-| `native_jni_agp87` | `344,828` | `140,028` | `254,547` | `120,020` | `10,133.17` | `28,427.36` | `608.99` | `872.0` | `816.0` | `19,454` | `19,522` | `[0,0,0,0,0,0]` |
-| `flutter_344` | `43,968,249` | `43,968,245` | `NOT_CAPTURED` | `44,271,384` | `14,462.78` | `75,171.15` | `1,015.25` | `1,847.0` | `1,723.0` | `58,067` | `61,737` | `[0,0,0,0,0,0]` |
+| Fixture | Orig APK (B) | Prot APK (B) | Orig AAB (B) | Prot AAB (B) | Orig Clean Build (ms) | Orig Cached Build Median (ms) | Protect APK Median (ms) | Verify APK Median (ms) | Orig Cold Start Median (ms) | Prot Cold Start Median (ms) | Orig PSS Median (KB) | Prot PSS Median (KB) | Verify Exit Codes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `java_sample` | `12,792` | `12,792` | `4,515` | `9,420` | `11,678.45` | `7,025.96` | `19,084.16` | `432.54` | `689.0` | `602.0` | `18,919` | `19,028` | `[0,0,0,0,0,0]` |
+| `kotlin_sample` | `21,657` | `25,753` | `16,120` | `21,804` | `17,745.78` | `7,966.73` | `25,142.55` | `448.09` | `634.0` | `617.0` | `19,206` | `19,496` | `[0,0,0,0,0,0]` |
+| `native_jni_agp87` | `344,828` | `140,028` | `254,547` | `120,020` | `13,768.22` | `7,620.16` | `22,314.85` | `470.12` | `625.0` | `611.0` | `19,618` | `19,685` | `[0,0,0,0,0,0]` |
+| `flutter_344` | `43,968,249` | `43,968,245` | `44,261,767` | `44,271,384` | `28,631.38` | `8,380.83` | `43,941.68` | `590.31` | `1,153.0` | `1,076.0` | `57,968` | `61,455` | `[0,0,0,0,0,0]` |
+| `react_native_089` | `51,646,805` | `51,646,805` | `37,408,852` | `37,453,205` | `104,849.12` | `12,690.84` | `144,602.44` | `1,007.71` | `692.0` | `530.0` | `43,601` | `45,685` | `[0,0,0,0,0,0]` |
 
-Clean build durations (single post-warmup run): `java_sample` `14,690.32 ms`, `kotlin_sample` `22,612.25 ms`, `native_jni_agp87` `18,062.74 ms`, `flutter_344` `48,346.79 ms`.
-Note: In run `51940548489`, `Benchmarks — React Native Android` completed Step 7 (build/verify measurements) in ~38 minutes and hit the 40-minute job timeout during Step 8; `timeout-minutes` has been raised to `60`. Small cold-start differences across 3 emulator runs reflect emulator scheduling variance, not a general runtime speedup claim.
+Artifact SHA-256 verification (distinct hashes confirm zero reuse across all 5 apps):
+- `java_sample`: orig APK `71b2c816...c2c7` vs prot APK `2e3414b4...0e15` (APK Signature Scheme v2/v3 4 KB block alignment absorbs the small DEX delta that appears in `.aab` `4,515 -> 9,420 B`).
+- `kotlin_sample`: orig APK `0d323b04...4025` vs prot APK `01398524...fb32`.
+- `native_jni_agp87`: orig APK `c9522e89...b39b` vs prot APK `f7bdca83...f70a`.
+- `flutter_344`: orig APK `7fbaeedd...b0c8` vs prot APK `f15a19dc...70ce` (4-byte compressed host entry shift under `zipalign`/R8 while `libapp.so` + `flutter_assets/` are preserved); orig AAB `6efefbb3...2edb` vs prot AAB `5e23562d...bf53`.
+- `react_native_089`: orig APK `edb0b92b...366f` vs prot APK `41beb425...06cd` (4 KB APK signing block padding absorbs host metadata delta); orig AAB `201b7030...94e4` vs prot AAB `91ac3efa...7541`.
 
 ## Measured vs. Unmeasured Metrics
 
