@@ -44,6 +44,8 @@ from appshield.licensing import (
     verify_signed_license_text,
 )
 
+pytestmark = pytest.mark.jvm
+
 
 def test_licensing_config_validation_and_defaults(tmp_path: Path) -> None:
     proj = tmp_path / "proj"

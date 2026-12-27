@@ -34,6 +34,8 @@ from appshield.gradle import (
     validate_gradle_task,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def create_dummy_apk(
     path: Path, include_manifest: bool = True, include_dex: bool = True

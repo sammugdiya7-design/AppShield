@@ -9,11 +9,15 @@ import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from appshield.doctor import (
     check_command_version,
     parse_java_version,
     run_doctor_checks,
 )
+
+pytestmark = pytest.mark.unit
 
 
 def test_check_command_version_success():

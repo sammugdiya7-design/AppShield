@@ -23,6 +23,8 @@ from appshield.config import (
     validate_output_destination,
 )
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def sample_gradle_dir(tmp_path: Path) -> Path:

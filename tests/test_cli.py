@@ -10,6 +10,8 @@ import pytest
 from appshield.cli import main
 from appshield.doctor import ToolReport
 
+pytestmark = pytest.mark.unit
+
 
 def test_cli_no_args(capsys):
     """Running CLI with no arguments should display help and exit 0."""

@@ -32,6 +32,8 @@ from appshield.sandbox import (
     safe_remove_tree,
 )
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def sample_source_project(tmp_path: Path) -> Path:

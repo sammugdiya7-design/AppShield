@@ -21,10 +21,11 @@ pip install -e ".[dev]"
 
 Tests are categorized using pytest markers in `pyproject.toml`:
 
-- `unit`: Pure Python unit tests (no JDK, Gradle, or Android SDK required): `pytest -m unit`
-- `jvm`: JVM-dependent integration tests (require OpenJDK 17+ `java`/`javac`): `pytest -m jvm`
-- `android_build`: Android Gradle/AGP build integration tests (require `ANDROID_HOME` and cached dependencies): `pytest -m android_build`
-- `android_runtime`: Emulator/device runtime tests (require booted AVD/`adb`): `pytest -m android_runtime`
+- `unit`: Pure Python unit tests (no JDK, Gradle, or Android SDK required): `uv run pytest -m unit -q`
+- `jvm`: JVM-dependent integration tests (require OpenJDK 17+ `java`/`javac`): `uv run pytest -m jvm -q`
+- `unit or jvm`: Standard CI suite (no Android SDK/emulator required): `uv run pytest -m "unit or jvm" -q`
+- `android_build`: Android Gradle/AGP build integration tests (require `ANDROID_HOME` and cached dependencies): `uv run pytest -m android_build -q`
+- `android_runtime`: Emulator/device runtime tests (require booted AVD/`adb`): `uv run pytest -m android_runtime -q`
 
 ## Quality Gates
 

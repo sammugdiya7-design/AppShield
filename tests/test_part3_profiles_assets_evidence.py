@@ -30,6 +30,8 @@ from appshield.evidence_bundle import (
 from appshield.licensing import generate_ecdsa_keypair
 from appshield.server_auth import EntitlementRecord, ServerAuthorizationService
 
+pytestmark = pytest.mark.jvm
+
 
 def _base_cfg(tmp_path: Path) -> AppShieldConfig:
     return AppShieldConfig(

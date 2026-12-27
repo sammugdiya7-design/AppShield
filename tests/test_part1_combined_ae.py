@@ -4,7 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from appshield.verify import VerificationEngine
+
+pytestmark = pytest.mark.unit
 
 
 def _make_stub_apk_and_summaries(

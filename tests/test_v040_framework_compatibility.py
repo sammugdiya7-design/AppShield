@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from appshield.adapters.flutter import FlutterAndroidAdapter
 from appshield.adapters.react_native import ReactNativeAndroidAdapter
 from appshield.cli import cmd_doctor
@@ -25,6 +27,8 @@ from appshield.verify_formatters import (
     format_report_markdown,
     format_report_terminal,
 )
+
+pytestmark = pytest.mark.unit
 
 
 def _make_flutter_project(

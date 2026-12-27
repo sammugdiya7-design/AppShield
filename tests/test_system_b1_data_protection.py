@@ -52,6 +52,8 @@ from appshield.gradle import GradleBuildResult, GradleRunner
 from appshield.signing import SigningResult
 from appshield.verify import VerificationEngine
 
+pytestmark = pytest.mark.unit
+
 
 def _make_base_raw_config(project_dir: Path, output_dir: Path) -> dict[str, Any]:
     return {

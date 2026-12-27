@@ -53,6 +53,8 @@ from appshield.runtime_defense import (
 )
 from appshield.verify import VerificationEngine
 
+pytestmark = pytest.mark.unit
+
 
 def _build_elf64_rtd(*, e_machine: int, exports: tuple[str, ...]) -> bytes:
     ehsize, phentsize, shentsize = 64, 56, 64

@@ -8,6 +8,8 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from appshield.attack_lab import (
     detect_environment_capabilities,
     run_static_and_artifact_attack_suite,
@@ -19,6 +21,8 @@ from appshield.licensing import (
     normalize_public_key_b64,
     sign_license,
 )
+
+pytestmark = pytest.mark.jvm
 
 
 def test_attack_lab_detects_capabilities_and_runs_isolated_suite(

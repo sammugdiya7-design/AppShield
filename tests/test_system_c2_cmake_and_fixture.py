@@ -9,8 +9,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from appshield.config import NativeProtectionConfig, load_config
 from appshield.native_discovery import discover_native_project, parse_cmake_project
+
+pytestmark = pytest.mark.unit
 
 
 def test_cmake_resolves_deterministic_find_library_and_set_variables(

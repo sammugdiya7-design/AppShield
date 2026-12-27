@@ -4,6 +4,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from urllib.request import ProxyHandler, Request, build_opener
 
+import pytest
+
 from appshield.licensing import generate_ecdsa_keypair
 from appshield.server_auth import (
     EntitlementRecord,
@@ -11,6 +13,8 @@ from appshield.server_auth import (
     ServerAuthorizationService,
     verify_server_authorization_response,
 )
+
+pytestmark = pytest.mark.jvm
 
 
 def _make_service(

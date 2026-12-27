@@ -50,6 +50,8 @@ from appshield.signing import (
 )
 from appshield.verify import VerificationEngine
 
+pytestmark = pytest.mark.jvm
+
 
 def _make_minimal_dex(
     class_desc: str = "Lcom/example/MainActivity;", extra_str: str = "hello"

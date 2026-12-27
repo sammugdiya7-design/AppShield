@@ -39,6 +39,8 @@ from appshield.gradle import (
 from appshield.sandbox import SourceImmutabilityError
 from appshield.signing import SigningResult
 
+pytestmark = pytest.mark.unit
+
 FIXTURE_DIR = (
     Path(__file__).parent / "fixtures" / "sample_android_gradle_project"
 ).resolve()

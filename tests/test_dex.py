@@ -30,6 +30,8 @@ from appshield.dex import (
     read_uleb128,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestUleb128:
     def test_read_uleb128_single_byte(self) -> None:

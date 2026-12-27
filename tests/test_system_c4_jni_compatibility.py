@@ -19,6 +19,8 @@ import struct
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from appshield.config import NativeProtectionConfig
 from appshield.dex import (
     ACC_NATIVE,
@@ -46,6 +48,8 @@ from appshield.jni_protection import (
 )
 from appshield.native_discovery import discover_native_project
 from appshield.verify import VerificationEngine
+
+pytestmark = pytest.mark.unit
 
 
 def _encode_uleb128(value: int) -> bytes:

@@ -17,6 +17,8 @@ from appshield.evidence_bundle import (
 )
 from appshield.verify import VerificationEngine
 
+pytestmark = pytest.mark.unit
+
 
 def test_portable_evidence_bundle_redacts_secrets_and_binds_apk_sha256(
     tmp_path: Path,

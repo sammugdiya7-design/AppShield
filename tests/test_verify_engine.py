@@ -29,6 +29,8 @@ from appshield.verify import (
     format_report_terminal,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def create_test_apk(
     path: Path,

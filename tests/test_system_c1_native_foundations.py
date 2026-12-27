@@ -61,6 +61,8 @@ from appshield.elf import (
     parse_elf_header,
 )
 
+pytestmark = pytest.mark.unit
+
 SHT_PROGBITS = 1
 from appshield.native_discovery import (
     discover_native_project,

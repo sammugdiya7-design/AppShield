@@ -39,6 +39,8 @@ from appshield.elf import (
     SHT_SYMTAB,
 )
 
+pytestmark = pytest.mark.unit
+
 SHT_PROGBITS = 1
 from appshield.native_discovery import discover_native_project
 from appshield.native_protection import (

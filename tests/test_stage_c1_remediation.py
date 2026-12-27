@@ -337,7 +337,7 @@ def _make_minimal_apk(path: Path) -> Path:
     return path
 
 
-@pytest.mark.unit
+@pytest.mark.jvm
 @pytest.mark.parametrize(
     "scenario",
     [

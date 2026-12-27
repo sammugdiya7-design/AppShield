@@ -6,11 +6,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from appshield.config import RuntimeDefenseConfig
 from appshield.runtime_defense import (
     generate_hmac_key_and_shares,
     stage_runtime_defense_android,
 )
+
+pytestmark = pytest.mark.unit
 
 
 def test_g2_rtd_nat_01_checks_packaged_apk_libs_and_allowed_list(

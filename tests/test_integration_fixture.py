@@ -27,6 +27,8 @@ from appshield.sandbox import (
     compute_file_sha256,
 )
 
+pytestmark = pytest.mark.unit
+
 FIXTURE_DIR = (
     Path(__file__).parent / "fixtures" / "sample_android_gradle_project"
 ).resolve()

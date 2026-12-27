@@ -49,6 +49,8 @@ from appshield.native_integrity import (
 from appshield.native_page_size import evaluate_16k_compliance
 from appshield.verify import VerificationEngine
 
+pytestmark = pytest.mark.unit
+
 
 def _build_elf64_16k(
     *,

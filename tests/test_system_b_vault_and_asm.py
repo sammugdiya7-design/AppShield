@@ -60,6 +60,8 @@ from appshield.vault_engine import (
 )
 from appshield.verify import VerificationEngine
 
+pytestmark = pytest.mark.jvm
+
 
 def _package_apk(dex_map: dict[str, bytes], dest_apk: Path) -> Path:
     dest_apk.parent.mkdir(parents=True, exist_ok=True)

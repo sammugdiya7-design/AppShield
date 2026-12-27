@@ -55,6 +55,8 @@ from appshield.signing import (
 )
 from appshield.verify import VerificationEngine
 
+pytestmark = pytest.mark.unit
+
 UNRELATED_FIXTURE_DIR = (
     Path(__file__).parent / "fixtures" / "unrelated_android_gradle_project"
 ).resolve()

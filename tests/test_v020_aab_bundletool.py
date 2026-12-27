@@ -43,6 +43,8 @@ from appshield.gradle import (
 from appshield.signing import find_jarsigner, sign_and_verify_aab
 from appshield.verify import VerificationEngine
 
+pytestmark = pytest.mark.unit
+
 
 def _make_minimal_dex(
     class_desc: str = "Lcom/example/MainActivity;", extra_str: str = "hello"
