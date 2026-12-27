@@ -11,11 +11,28 @@ import dataclasses
 import json
 import os
 import re
-import shutil
 import time
 from pathlib import Path
 from typing import Any
 
+from appshield.adapters.android_export import (
+    build_outcome_metadata,
+    export_verification_reports,
+    export_verified_release,
+    make_protection_result,
+)
+from appshield.adapters.android_preflight import (
+    APPSHIELD_STANDARD_R8_RULES,
+    FORBIDDEN_TEST_KEEP_PATTERNS,
+    contains_dontobfuscate_directive,
+    contains_dontshrink_directive,
+    contains_unobfuscated_keep_directive,
+    extract_block,
+    extract_manifest_entry_points,
+    extract_release_block,
+    is_application_build_script,
+    validate_prebuild_signing_config,
+)
 from appshield.adapters.base import (
     AdapterError,
     PlatformAdapter,
@@ -28,7 +45,6 @@ from appshield.config import (
     AppShieldConfig,
     ConfigValidationError,
     OverwriteError,
-    SigningConfig,
     validate_android_release_task,
     validate_output_destination,
 )
@@ -78,317 +94,7 @@ from appshield.vault_engine import (
 from appshield.verify import (
     VerificationEngine,
     evaluate_verification_policy,
-    export_report_json,
-    format_report_markdown,
 )
-
-# Standard AppShield R8 hardening rules to inject into staging workspace
-APPSHIELD_STANDARD_R8_RULES = """
-# =================================================================
-# AppShield Staged R8 Protection Rules
-# Injected into staging workspace only; original rules preserved.
-# =================================================================
--keepattributes SourceFile,LineNumberTable
--renamesourcefileattribute SourceFile
--repackageclasses ''
--allowaccessmodification
-"""
-
-# Test symbols from controlled fixture that MUST NOT be kept by custom rules
-FORBIDDEN_TEST_KEEP_PATTERNS = [
-    "IdentifiableSecretService",
-    "PaymentSecurityValidator",
-    "processUserTokenAndCalculateHash",
-    "calculateInternalSecurityChecksum",
-    "validateTransactionToken",
-]
-
-
-def contains_unobfuscated_keep_directive(text: str, pattern: str) -> bool:
-    """
-    Check whether rules text contains a -keep directive for pattern that preserves original names.
-    Directives specifying 'allowobfuscation' are permitted because they retain symbols for reachability
-    while explicitly instructing R8 to obfuscate/rename them.
-    """
-    for line in text.splitlines():
-        line_clean = line.strip()
-        if not line_clean or line_clean.startswith("#"):
-            continue
-        if (
-            re.search(r"-keep\b", line_clean, re.IGNORECASE)
-            and pattern in line_clean
-            and "allowobfuscation" not in line_clean.lower()
-        ):
-            return True
-    return False
-
-
-def contains_dontobfuscate_directive(text: str) -> bool:
-    """
-    Detect whether ProGuard/R8 rules contain an active '-dontobfuscate' directive.
-    Ignores comments beginning with '#'.
-    """
-    for raw_line in text.splitlines():
-        line_no_comment = raw_line.split("#", 1)[0].strip()
-        if not line_no_comment:
-            continue
-        if re.search(r"(?:^|\s)-dontobfuscate(?:\s|$)", line_no_comment, re.IGNORECASE):
-            return True
-    return False
-
-
-def contains_dontshrink_directive(text: str) -> bool:
-    """Detect whether ProGuard/R8 rules contain an active '-dontshrink' directive."""
-    for raw_line in text.splitlines():
-        line_no_comment = raw_line.split("#", 1)[0].strip()
-        if not line_no_comment:
-            continue
-        if re.search(r"(?:^|\s)-dontshrink(?:\s|$)", line_no_comment, re.IGNORECASE):
-            return True
-    return False
-
-
-def extract_manifest_entry_points(
-    project_dir: Path,
-    module_name: str | None = None,
-    build_file: Path | None = None,
-) -> list[str]:
-    """
-    Extract Android application entry-point class names belonging to the project
-    package/namespace from its source AndroidManifest.xml (e.g., activities, services).
-    Returns fully-qualified class names when namespace/package can be resolved.
-    Uses comment-stripped regex parsing to stay deterministic and dependency-free.
-    """
-    resolved = project_dir.resolve()
-    candidates: list[Path] = []
-    if module_name and module_name != "root":
-        candidates.append(
-            resolved / module_name / "src" / "main" / "AndroidManifest.xml"
-        )
-    candidates.append(resolved / "app" / "src" / "main" / "AndroidManifest.xml")
-    candidates.append(resolved / "src" / "main" / "AndroidManifest.xml")
-
-    manifest_path: Path | None = None
-    for cand in candidates:
-        if cand.is_file():
-            manifest_path = cand
-            break
-
-    if manifest_path is None:
-        return []
-
-    raw_xml = manifest_path.read_text(encoding="utf-8", errors="replace")
-    clean_xml = re.sub(r"<!--.*?-->", "", raw_xml, flags=re.DOTALL)
-
-    base_package: str | None = None
-    pkg_match = re.search(r"\bpackage\s*=\s*['\"]([^'\"]+)['\"]", clean_xml)
-    if pkg_match:
-        base_package = pkg_match.group(1).strip()
-
-    app_id: str | None = None
-    if build_file is not None and build_file.is_file():
-        build_txt = build_file.read_text(encoding="utf-8", errors="replace")
-        if base_package is None:
-            ns_match = re.search(r"\bnamespace\s*=?\s*['\"]([^'\"]+)['\"]", build_txt)
-            if ns_match:
-                base_package = ns_match.group(1).strip()
-        app_id_match = re.search(
-            r"\bapplicationId\s*=?\s*['\"]([^'\"]+)['\"]", build_txt
-        )
-        if app_id_match:
-            app_id = app_id_match.group(1).strip()
-        if base_package is None:
-            base_package = app_id
-
-    tag_pattern = re.compile(
-        r"<(application|activity|service|receiver|provider)\b([^>]*)>",
-        re.IGNORECASE | re.DOTALL,
-    )
-    name_attr_pattern = re.compile(r"\bandroid:name\s*=\s*['\"]([^'\"]+)['\"]")
-
-    entry_points: list[str] = []
-    for _tag, attrs in tag_pattern.findall(clean_xml):
-        m_name = name_attr_pattern.search(attrs)
-        if not m_name:
-            continue
-        comp_name = m_name.group(1).strip()
-        if "${applicationId}" in comp_name and (app_id or base_package):
-            comp_name = comp_name.replace(
-                "${applicationId}", app_id or base_package or ""
-            )
-        if not comp_name or "${" in comp_name:
-            continue
-
-        resolved_cls: str | None = None
-        if comp_name.startswith("."):
-            if base_package:
-                resolved_cls = f"{base_package}{comp_name}"
-        elif "." not in comp_name:
-            if base_package:
-                resolved_cls = f"{base_package}.{comp_name}"
-        else:
-            # Include fully qualified components belonging to this app's package/namespace
-            # or if no base_package was detected, include non-AndroidX/platform classes
-            if base_package:
-                if comp_name == base_package or comp_name.startswith(
-                    f"{base_package}."
-                ):
-                    resolved_cls = comp_name
-            elif not comp_name.startswith(("android.", "androidx.")):
-                resolved_cls = comp_name
-
-        if resolved_cls and resolved_cls not in entry_points:
-            entry_points.append(resolved_cls)
-
-    return entry_points
-
-
-def validate_prebuild_signing_config(
-    signing_config: SigningConfig, allow_production_signing: bool
-) -> list[str]:
-    """Validate signing configuration and environment variables prior to build execution."""
-    if not signing_config.enabled:
-        return []
-
-    errors: list[str] = []
-    if signing_config.is_production and not allow_production_signing:
-        errors.append(
-            "Automatic production signing is blocked. Pass '--allow-production-signing' "
-            "to explicitly authorize signing with a production keystore."
-        )
-
-    if signing_config.keystore_path is None:
-        errors.append(
-            "Signing is enabled ('android.signing.enabled: true') but 'keystore_path' is missing."
-        )
-    elif not signing_config.keystore_path.is_file():
-        errors.append(
-            f"Signing keystore file does not exist: '{signing_config.keystore_path}'."
-        )
-
-    if not signing_config.key_alias:
-        errors.append(
-            "Signing is enabled ('android.signing.enabled: true') but 'key_alias' is missing."
-        )
-
-    if not signing_config.keystore_password_env:
-        errors.append(
-            "Signing is enabled ('android.signing.enabled: true') but 'keystore_password_env' is missing."
-        )
-    elif not os.environ.get(signing_config.keystore_password_env):
-        errors.append(
-            f"Signing keystore password environment variable '{signing_config.keystore_password_env}' is not set or empty."
-        )
-
-    if signing_config.key_password_env and not os.environ.get(
-        signing_config.key_password_env
-    ):
-        errors.append(
-            f"Signing key password environment variable '{signing_config.key_password_env}' is not set or empty."
-        )
-
-    return errors
-
-
-def extract_block(text: str, block_name: str) -> str | None:
-    """
-    Extract the content of a named curly-brace block: `block_name { ... }`.
-    Handles arbitrary nested curly braces.
-    """
-    pattern = re.compile(rf"\b{re.escape(block_name)}\s*\{{", re.MULTILINE)
-    match = pattern.search(text)
-    if not match:
-        return None
-    start_idx = match.end() - 1  # index of '{'
-    depth = 0
-    end_idx = start_idx
-    for i in range(start_idx, len(text)):
-        char = text[i]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                end_idx = i
-                break
-    if depth == 0:
-        return text[start_idx + 1 : end_idx]
-    return None
-
-
-def extract_release_block(text: str) -> str | None:
-    """
-    Extract the release buildType block from Gradle build script content.
-    Supports standard Groovy and Kotlin DSL block variants:
-      - release { ... }
-      - getByName("release") { ... }
-      - named("release") { ... }
-    """
-    # 1. Search inside buildTypes { ... } if present
-    build_types_content = extract_block(text, "buildTypes")
-    target_text = build_types_content if build_types_content is not None else text
-
-    # Direct 'release { ... }'
-    direct = extract_block(target_text, "release")
-    if direct is not None:
-        return direct
-
-    # Kotlin DSL 'getByName("release") { ... }'
-    pattern_get = re.compile(
-        r'getByName\s*\(\s*["\']release["\']\s*\)\s*\{', re.MULTILINE
-    )
-    match = pattern_get.search(target_text)
-    if match:
-        start_idx = match.end() - 1
-        depth = 0
-        for i in range(start_idx, len(target_text)):
-            if target_text[i] == "{":
-                depth += 1
-            elif target_text[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    return target_text[start_idx + 1 : i]
-
-    # Kotlin DSL 'named("release") { ... }'
-    pattern_named = re.compile(
-        r'named\s*\(\s*["\']release["\']\s*\)\s*\{', re.MULTILINE
-    )
-    match = pattern_named.search(target_text)
-    if match:
-        start_idx = match.end() - 1
-        depth = 0
-        for i in range(start_idx, len(target_text)):
-            if target_text[i] == "{":
-                depth += 1
-            elif target_text[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    return target_text[start_idx + 1 : i]
-
-    return None
-
-
-def is_application_build_script(content: str) -> bool:
-    """
-    Check if a Gradle build script applies the 'com.android.application' plugin.
-    Distinguishes active plugin application from 'apply false' declarations in root build files.
-    """
-    # Check for Groovy 'apply plugin: "com.android.application"'
-    if re.search(r"apply\s+plugin:\s*['\"]com\.android\.application['\"]", content):
-        return True
-
-    # Check plugins { ... } block
-    plugins_content = extract_block(content, "plugins")
-    if plugins_content:
-        for line in plugins_content.splitlines():
-            line_clean = line.strip()
-            if (
-                "com.android.application" in line_clean
-                and "apply false" not in line_clean
-                and "apply(false)" not in line_clean
-            ):
-                return True
-    return False
 
 
 class AndroidPipelineAdapter(PlatformAdapter):
@@ -1779,39 +1485,13 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     )
 
                 # 13. Export audit reports after source integrity is confirmed
-                audit_report_dest = config.output.dir / "audit_report.json"
-                audit_report_dest.parent.mkdir(parents=True, exist_ok=True)
-                export_report_json(
-                    verification_report,
-                    audit_report_dest,
-                    allow_overwrite=config.output.overwrite_existing,
+                audit_report_dest = export_verification_reports(
+                    config=config,
+                    verification_report=verification_report,
+                    native_integrity_manifest=native_integrity_manifest,
+                    rtd_manifest=rtd_manifest,
+                    logs=logs,
                 )
-                logs.append(
-                    f"Generated verification audit report: '{audit_report_dest}'"
-                )
-
-                audit_md_dest = config.output.dir / "audit_report.md"
-                audit_md_dest.write_text(
-                    format_report_markdown(verification_report), encoding="utf-8"
-                )
-                if native_integrity_manifest is not None:
-                    integrity_dest = (
-                        config.output.dir / "appshield_native_integrity.json"
-                    )
-                    integrity_dest.write_text(
-                        native_integrity_manifest.to_json(indent=2), encoding="utf-8"
-                    )
-                    logs.append(
-                        f"Exported System C6 native integrity manifest: '{integrity_dest}'"
-                    )
-                if rtd_manifest is not None:
-                    rtd_dest = config.output.dir / "appshield_runtime_manifest.json"
-                    rtd_dest.write_text(
-                        rtd_manifest.to_json(indent=2), encoding="utf-8"
-                    )
-                    logs.append(
-                        f"Exported System D authenticated runtime manifest: '{rtd_dest}'"
-                    )
 
                 # 14. Release Acceptance & Simulation Barrier:
                 # Simulation/mocked execution is NEVER exported as a protected release
@@ -1819,7 +1499,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     logs.append(
                         "Simulation mode: Artifact and mapping export suppressed."
                     )
-                    return ProtectionResult(
+                    return make_protection_result(
                         success=False,
                         protected_artifact_path=None,
                         logs=logs,
@@ -1841,11 +1521,8 @@ class AndroidPipelineAdapter(PlatformAdapter):
                             "is_simulated": "True",
                         },
                         verification_report=verification_report,
-                        audit_report_path=audit_report_dest,
-                        is_verified_protected=False,
-                        is_vault_protected=False,
-                        vault_verification_status=verification_report.vault_verification_status,
-                        protection_tier=verification_report.protection_tier,
+                        audit_report_dest=audit_report_dest,
+                        verified_protected=False,
                     )
 
                 # Protected release acceptance and consistent fail_on_check_failure policy
@@ -1855,177 +1532,36 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     require_build_check=True,
                 )
                 is_acceptable = verification_report.is_verified_protected
-                exported_path = None
-                base_outcome_meta: dict[str, Any] = {
-                    "signature_type": signing_res.signature_type,
-                    "is_aligned": str(signing_res.is_aligned),
-                    "r8_mapping_found": "True",
-                    "r8_mapping_path": str(mapping_file),
-                    "build_succeeded": str(verification_report.build_succeeded),
-                    "is_symbol_verified": str(verification_report.is_symbol_verified),
-                    "is_vault_protected": str(verification_report.is_vault_protected),
-                    "vault_verification_status": verification_report.vault_verification_status,
-                    "is_native_verified": str(verification_report.is_native_verified),
-                    "native_verification_status": verification_report.native_verification_status,
-                    "is_jni_verified": str(verification_report.is_jni_verified),
-                    "jni_verification_status": verification_report.jni_verification_status,
-                    "page_size_16k_status": verification_report.page_size_16k_status,
-                    "is_native_integrity_verified": str(
-                        verification_report.is_native_integrity_verified
-                    ),
-                    "native_integrity_status": verification_report.native_integrity_status,
-                    "is_runtime_defense_verified": str(
-                        verification_report.is_runtime_defense_verified
-                    ),
-                    "runtime_defense_status": verification_report.runtime_defense_status,
-                    "is_licensing_verified": str(
-                        verification_report.is_licensing_verified
-                    ),
-                    "is_authenticity_verified": str(
-                        verification_report.is_authenticity_verified
-                    ),
-                    "licensing_status": verification_report.licensing_status,
-                    "protection_tier": verification_report.protection_tier,
-                    "verification_status": verification_report.verification_status,
-                    "policy_status": policy.status_label,
-                    "is_simulated": "False",
-                }
-                if dp_analysis is not None:
-                    base_outcome_meta["data_protection_analysis"] = (
-                        dp_analysis.to_redacted_dict()
-                    )
-                if vault_ledger is not None:
-                    base_outcome_meta["system_b_vault"] = (
-                        vault_ledger.to_redacted_summary()
-                    )
-                if asset_vault_ledger is not None and asset_vault_ledger.applied:
-                    from appshield.asset_vault import (
-                        AssetVaultError,
-                        verify_asset_vault_apk,
-                    )
-
-                    ast_ok, ast_issues = verify_asset_vault_apk(
-                        signing_res.final_apk_path, asset_vault_ledger
-                    )
-                    base_outcome_meta["asset_vault"] = (
-                        asset_vault_ledger.to_summary_dict()
-                    )
-                    if not ast_ok:
-                        raise AssetVaultError(
-                            "FR-023 asset vault verification failed: "
-                            + "; ".join(ast_issues)
-                        )
+                base_outcome_meta = build_outcome_metadata(
+                    signing_res=signing_res,
+                    mapping_file=mapping_file,
+                    verification_report=verification_report,
+                    policy=policy,
+                    dp_analysis=dp_analysis,
+                    vault_ledger=vault_ledger,
+                    asset_vault_ledger=asset_vault_ledger,
+                )
 
                 if is_acceptable:
-                    if mapping_out is not None:
-                        mapping_out_path = mapping_out.resolve()
-                        if (
-                            mapping_out_path.exists()
-                            and not config.output.overwrite_existing
-                        ):
-                            raise OverwriteError(
-                                f"Destination mapping file already exists: '{mapping_out_path}'. "
-                                "AppShield will not overwrite existing mapping files without authorization. "
-                                "Use '--overwrite' or set 'output.overwrite_existing: true' to permit overwriting."
-                            )
-                        mapping_out_path.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(mapping_file, mapping_out_path)
-                        logs.append(
-                            f"Securely retained R8 mapping file to '{mapping_out_path}'"
-                        )
-
-                    rel_signed_apk = signing_res.final_apk_path.relative_to(
-                        sandbox.staging_dir
-                    )
-                    exported_path = sandbox.export_artifact(
-                        staged_relative_path=rel_signed_apk,
-                        output_dir=config.output.dir,
+                    exported_path = export_verified_release(
+                        config=config,
+                        sandbox=sandbox,
+                        signing_res=signing_res,
+                        mapping_file=mapping_file,
+                        mapping_out=mapping_out,
                         target_filename=target_filename,
-                        allow_overwrite=config.output.overwrite_existing,
+                        provenance_meta=provenance_meta,
+                        build_res=build_res,
+                        expected_fixture_classes=expected_fixture_classes,
+                        entries=entries,
+                        vault_ledger=vault_ledger,
+                        native_integrity_manifest=native_integrity_manifest,
+                        native_ledger=native_ledger,
+                        jni_discovery=jni_discovery,
+                        rtd_manifest=rtd_manifest,
+                        logs=logs,
                     )
-                    logs.append(
-                        f"Exported verified protected artifact to '{exported_path}'"
-                    )
-                    try:
-                        from appshield.evidence_bundle import (
-                            build_portable_evidence_bundle,
-                            export_portable_evidence_bundle,
-                            serialize_jni_discovery,
-                            serialize_native_ledger,
-                        )
-
-                        ev_bundle = build_portable_evidence_bundle(
-                            apk_path=exported_path,
-                            build_id=provenance_meta.get("build_id"),
-                            is_real_build=not build_res.is_simulated,
-                            expected_fixture_classes=expected_fixture_classes,
-                            expected_entry_points=entries,
-                            vault_applied=(
-                                vault_ledger.vault_applied
-                                if vault_ledger is not None
-                                else False
-                            ),
-                            vault_class=(
-                                vault_ledger.vault_class
-                                if vault_ledger is not None
-                                else ""
-                            ),
-                            vault_entries_count=(
-                                vault_ledger.entries_count
-                                if vault_ledger is not None
-                                else 0
-                            ),
-                            vault_transformed_calls_count=(
-                                vault_ledger.transformed_calls_count
-                                if vault_ledger is not None
-                                else 0
-                            ),
-                            protected_target_literals=(
-                                list(vault_ledger.targets_plaintext)
-                                if vault_ledger is not None
-                                else []
-                            ),
-                            native_integrity_manifest_dict=(
-                                json.loads(native_integrity_manifest.to_json())
-                                if native_integrity_manifest is not None
-                                else None
-                            ),
-                            native_protection_evidence=(
-                                serialize_native_ledger(native_ledger)
-                                if native_ledger is not None
-                                else None
-                            ),
-                            jni_discovery_evidence=(
-                                serialize_jni_discovery(jni_discovery)
-                                if jni_discovery is not None
-                                else None
-                            ),
-                            runtime_defense_enabled=bool(
-                                config.runtime_defense.enabled
-                            ),
-                            runtime_defense_manifest_authenticated=bool(
-                                rtd_manifest is not None
-                            ),
-                            licensing_enabled=bool(config.licensing.enabled),
-                            expected_package_name=config.licensing.expected_package_name,
-                            artifact_kind=config.android.artifact_format,
-                        )
-                        ev_dest = (
-                            config.output.dir / f"{exported_path.stem}.evidence.json"
-                        )
-                        export_portable_evidence_bundle(
-                            ev_bundle,
-                            ev_dest,
-                            allow_overwrite=config.output.overwrite_existing,
-                        )
-                        logs.append(
-                            f"Exported portable verification evidence bundle: '{ev_dest}'"
-                        )
-                    except Exception as ev_exc:  # noqa: BLE001
-                        logs.append(
-                            f"Warning: failed to export portable evidence bundle: {ev_exc}"
-                        )
-                    return ProtectionResult(
+                    return make_protection_result(
                         success=True,
                         protected_artifact_path=exported_path,
                         logs=logs,
@@ -2035,28 +1571,13 @@ class AndroidPipelineAdapter(PlatformAdapter):
                             "is_verified_protected": "True",
                         },
                         verification_report=verification_report,
-                        audit_report_path=audit_report_dest,
-                        is_verified_protected=True,
-                        is_vault_protected=verification_report.is_vault_protected,
-                        vault_verification_status=verification_report.vault_verification_status,
-                        is_native_verified=verification_report.is_native_verified,
-                        native_verification_status=verification_report.native_verification_status,
-                        is_jni_verified=verification_report.is_jni_verified,
-                        jni_verification_status=verification_report.jni_verification_status,
-                        page_size_16k_status=verification_report.page_size_16k_status,
-                        is_native_integrity_verified=verification_report.is_native_integrity_verified,
-                        native_integrity_status=verification_report.native_integrity_status,
-                        is_runtime_defense_verified=verification_report.is_runtime_defense_verified,
-                        runtime_defense_status=verification_report.runtime_defense_status,
-                        is_licensing_verified=verification_report.is_licensing_verified,
-                        is_authenticity_verified=verification_report.is_authenticity_verified,
-                        licensing_status=verification_report.licensing_status,
-                        protection_tier=verification_report.protection_tier,
+                        audit_report_dest=audit_report_dest,
+                        verified_protected=True,
                     )
 
                 logs.append(policy.message)
                 cmd_succeeded = policy.command_exit_code == 0
-                return ProtectionResult(
+                return make_protection_result(
                     success=cmd_succeeded,
                     protected_artifact_path=None,
                     logs=logs,
@@ -2066,23 +1587,8 @@ class AndroidPipelineAdapter(PlatformAdapter):
                         "is_verified_protected": "False",
                     },
                     verification_report=verification_report,
-                    audit_report_path=audit_report_dest,
-                    is_verified_protected=False,
-                    is_vault_protected=False,
-                    vault_verification_status=verification_report.vault_verification_status,
-                    is_native_verified=verification_report.is_native_verified,
-                    native_verification_status=verification_report.native_verification_status,
-                    is_jni_verified=verification_report.is_jni_verified,
-                    jni_verification_status=verification_report.jni_verification_status,
-                    page_size_16k_status=verification_report.page_size_16k_status,
-                    is_native_integrity_verified=verification_report.is_native_integrity_verified,
-                    native_integrity_status=verification_report.native_integrity_status,
-                    is_runtime_defense_verified=verification_report.is_runtime_defense_verified,
-                    runtime_defense_status=verification_report.runtime_defense_status,
-                    is_licensing_verified=verification_report.is_licensing_verified,
-                    is_authenticity_verified=verification_report.is_authenticity_verified,
-                    licensing_status=verification_report.licensing_status,
-                    protection_tier=verification_report.protection_tier,
+                    audit_report_dest=audit_report_dest,
+                    verified_protected=False,
                 )
         except (OverwriteError, SourceImmutabilityError):
             raise
@@ -2177,3 +1683,18 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     ),
                 },
             )
+
+
+__all__ = [
+    "APPSHIELD_STANDARD_R8_RULES",
+    "FORBIDDEN_TEST_KEEP_PATTERNS",
+    "AndroidPipelineAdapter",
+    "contains_dontobfuscate_directive",
+    "contains_dontshrink_directive",
+    "contains_unobfuscated_keep_directive",
+    "extract_block",
+    "extract_manifest_entry_points",
+    "extract_release_block",
+    "is_application_build_script",
+    "validate_prebuild_signing_config",
+]
