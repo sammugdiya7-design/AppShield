@@ -27,6 +27,8 @@ Tests are categorized using pytest markers in `pyproject.toml`:
 - `android_build`: Android Gradle/AGP build integration tests (require `ANDROID_HOME` and cached dependencies): `uv run pytest -m android_build -q`
 - `android_runtime`: Emulator/device runtime tests (require booted AVD/`adb`): `uv run pytest -m android_runtime -q`
 
+Note: Currently `pytest` collects `528` `unit` and `44` `jvm` tests; live Android build and emulator/device runtime validation is executed through dedicated CI scripts (`scripts/ci_*`, `scripts/ci_benchmark_runner.py`, and `.github/workflows/`).
+
 ## Quality Gates
 
 All changes must pass before review:

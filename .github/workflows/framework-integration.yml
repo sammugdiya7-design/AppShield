@@ -14,7 +14,7 @@ jobs:
   flutter-android:
     name: Flutter Android APK, AAB & Emulator Runtime (Flutter 3.44.6)
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository
@@ -287,7 +287,8 @@ jobs:
             -c "$VAL_ROOT/flutter_apk.json" \
             -m "$VAL_ROOT/flutter_mapping.txt" \
             --evidence "$VAL_ROOT/out_apk/FlutterCI-release-protected.evidence.json" \
-            --evidence-public-key "$VAL_ROOT/ev_pub.pem"
+            --evidence-public-key "$VAL_ROOT/ev_pub.pem" \
+            --strict
 
           appshield protect -c "$VAL_ROOT/flutter_aab.json" \
             --mapping-out "$VAL_ROOT/flutter_aab_mapping.txt" \
@@ -320,7 +321,7 @@ jobs:
   react-native-android:
     name: React Native Android APK, AAB & Emulator Runtime (Node 24)
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository

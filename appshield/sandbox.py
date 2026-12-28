@@ -31,8 +31,10 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import uuid
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -115,12 +117,15 @@ def is_path_excluded(rel_path: Path, patterns: list[str]) -> bool:
 
 
 def compute_file_sha256(file_path: Path) -> str:
-    """Calculate the SHA-256 hex digest of a file in streaming chunks."""
-    hasher = hashlib.sha256()
+    """Calculate the SHA-256 hex digest of a file using C-level file_digest when available."""
     with file_path.open("rb") as f:
+        file_digest = getattr(hashlib, "file_digest", None)
+        if file_digest is not None:
+            return str(file_digest(f, "sha256").hexdigest())
+        hasher = hashlib.sha256()
         while chunk := f.read(65536):
             hasher.update(chunk)
-    return hasher.hexdigest()
+        return hasher.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -178,6 +183,7 @@ def compute_source_manifest(
         else list(DEFAULT_IMMUTABILITY_EXCLUDE_PATTERNS)
     )
     file_hashes: dict[str, str] = {}
+    files_to_hash: list[tuple[str, Path]] = []
 
     for root, dirs, files in os.walk(resolved_root, followlinks=False):
         root_path = Path(root)
@@ -208,7 +214,27 @@ def compute_source_manifest(
                         f"symlink:{target_str}".encode()
                     ).hexdigest()
                 else:
-                    file_hashes[rel_file.as_posix()] = compute_file_sha256(file_path)
+                    files_to_hash.append((rel_file.as_posix(), file_path))
+            except (OSError, PermissionError) as e:
+                raise SandboxError(
+                    f"Failed to hash source file '{file_path}': {e}"
+                ) from e
+
+    if len(files_to_hash) > 32:
+        max_workers = min(8, (os.cpu_count() or 2) * 2)
+        try:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                digests = list(
+                    pool.map(lambda item: compute_file_sha256(item[1]), files_to_hash)
+                )
+            for (rel_key, _), digest in zip(files_to_hash, digests, strict=True):
+                file_hashes[rel_key] = digest
+        except (OSError, PermissionError) as e:
+            raise SandboxError(f"Failed to hash source file: {e}") from e
+    else:
+        for rel_key, file_path in files_to_hash:
+            try:
+                file_hashes[rel_key] = compute_file_sha256(file_path)
             except (OSError, PermissionError) as e:
                 raise SandboxError(
                     f"Failed to hash source file '{file_path}': {e}"
@@ -348,6 +374,7 @@ class SandboxManager:
         self.is_staged: bool = False
         self._cleaned_up: bool = False
         self.integrity_violation: SourceImmutabilityError | None = None
+        self.last_stage_timings_ms: dict[str, float] = {}
 
     @classmethod
     def from_config(
@@ -379,8 +406,12 @@ class SandboxManager:
         # 1. Take initial SHA-256 snapshot for source preservation verification
         # Sensitive files (*.jks, local.properties, .env) ARE included here!
         if self.verify_source_immutability:
+            t_pre = time.perf_counter()
             self.initial_manifest = compute_source_manifest(
                 self.source_dir, self.immutability_exclude_patterns
+            )
+            self.last_stage_timings_ms["pre_integrity_ms"] = round(
+                (time.perf_counter() - t_pre) * 1000.0, 2
             )
 
         # 2. Guard against invalid staging directory locations
@@ -398,6 +429,7 @@ class SandboxManager:
             ) from e
 
         # 3. Copy source files into staging excluding sensitive paths
+        t_copy = time.perf_counter()
         try:
             for root, dirs, files in os.walk(self.source_dir):
                 root_path = Path(root)
@@ -454,6 +486,9 @@ class SandboxManager:
                 raise
             raise StagingError(f"Staging failed: {e}") from e
 
+        self.last_stage_timings_ms["file_copy_ms"] = round(
+            (time.perf_counter() - t_copy) * 1000.0, 2
+        )
         self.is_staged = True
         return self.staging_dir
 
@@ -465,10 +500,14 @@ class SandboxManager:
         if not self.verify_source_immutability or self.initial_manifest is None:
             return
 
+        t_post = time.perf_counter()
         current_manifest = compute_source_manifest(
             self.source_dir, self.immutability_exclude_patterns
         )
         is_identical, discrepancies = self.initial_manifest.compare(current_manifest)
+        self.last_stage_timings_ms["post_integrity_ms"] = round(
+            (time.perf_counter() - t_post) * 1000.0, 2
+        )
 
         if not is_identical:
             err_details = "\n  - ".join(discrepancies)

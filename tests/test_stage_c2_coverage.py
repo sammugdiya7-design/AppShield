@@ -32,22 +32,44 @@ pytestmark = pytest.mark.unit
 
 
 def test_all_test_files_have_tier_markers() -> None:
-    """Every test file in tests/ must declare module-level or per-test tier markers."""
+    """Every collected test item (including class methods and mixed modules) must declare a tier marker."""
     valid_tiers = {"unit", "jvm", "android_build", "android_runtime"}
     tests_dir = Path(__file__).resolve().parent
     missing: list[str] = []
+
+    def _has_tier(decs: list[ast.expr]) -> bool:
+        txt = ",".join(ast.unparse(d) for d in decs)
+        return any(f"pytest.mark.{t}" in txt for t in valid_tiers)
+
     for path in sorted(tests_dir.glob("test_*.py")):
         src = path.read_text(encoding="utf-8")
         tree = ast.parse(src)
-        has_module_mark = "pytestmark" in src and any(t in src for t in valid_tiers)
+        has_module_mark = any(
+            isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in n.targets)
+            and any(t in ast.unparse(n.value) for t in valid_tiers)
+            for n in tree.body
+        )
         if has_module_mark:
             continue
         for node in tree.body:
-            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
-                decs = ",".join(ast.unparse(d) for d in node.decorator_list)
-                if not any(f"pytest.mark.{t}" in decs for t in valid_tiers):
-                    missing.append(f"{path.name}::{node.name}")
-    assert missing == [], f"Unclassified tests found: {missing}"
+            if (
+                isinstance(node, ast.FunctionDef)
+                and node.name.startswith("test_")
+                and not _has_tier(node.decorator_list)
+            ):
+                missing.append(f"{path.name}::{node.name}")
+            elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+                if _has_tier(node.decorator_list):
+                    continue
+                for sub in node.body:
+                    if (
+                        isinstance(sub, ast.FunctionDef)
+                        and sub.name.startswith("test_")
+                        and not _has_tier(sub.decorator_list)
+                    ):
+                        missing.append(f"{path.name}::{node.name}::{sub.name}")
+    assert missing == [], f"Unclassified test items found: {missing}"
 
 
 def test_verify_facade_and_verification_package_compatibility() -> None:
@@ -435,3 +457,164 @@ def test_verification_models_all_status_properties_and_runtime_checks(
             rtd_manifest=None,
             logs=[],
         )
+
+
+def test_verify_native_integrity_detects_tampering_and_missing_libs(
+    tmp_path: Path,
+) -> None:
+    """Exercise verify_native_integrity pass, SHA-256 tamper, missing, extra, and cert mismatch."""
+    import hashlib
+    import struct
+
+    from appshield.elf import EM_AARCH64, ET_DYN, PAGE_SIZE_16K, PF_R, PF_X, PT_LOAD
+    from appshield.native_integrity import verify_native_integrity
+
+    # Build a minimal valid ELF64 aarch64 shared library
+    ehdr = bytearray(64)
+    ehdr[0:4] = b"\x7fELF"
+    ehdr[4] = 2  # ELFCLASS64
+    ehdr[5] = 1  # ELFDATA2LSB
+    ehdr[6] = 1  # EV_CURRENT
+    struct.pack_into(
+        "<HHIQQQIHHHHHH",
+        ehdr,
+        16,
+        ET_DYN,
+        EM_AARCH64,
+        1,
+        0,
+        64,
+        0,
+        0,
+        64,
+        56,
+        1,
+        64,
+        0,
+        0,
+    )
+    phdr = struct.pack(
+        "<IIQQQQQQ", PT_LOAD, PF_R | PF_X, 0, 0, 0, 120, 120, PAGE_SIZE_16K
+    )
+    elf_bytes = bytes(ehdr) + phdr
+
+    apk = tmp_path / "nat.apk"
+    with zipfile.ZipFile(apk, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"x")
+        zf.writestr("lib/arm64-v8a/libdemo.so", elf_bytes)
+
+    manifest = build_native_integrity_manifest(
+        apk_path=apk, project_name="NatDemo", build_id="b1"
+    )
+    ok_rep = verify_native_integrity(
+        apk_path=apk,
+        manifest=manifest,
+        expected_abis=("arm64-v8a",),
+        actual_cert_sha256_override=None,
+    )
+    assert ok_rep.verified is True
+    assert ok_rep.tamper_detected is False
+
+    # Missing expected ABI & injected unexpected library
+    apk_extra = tmp_path / "nat_extra.apk"
+    with zipfile.ZipFile(apk_extra, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"x")
+        zf.writestr("lib/arm64-v8a/libdemo.so", elf_bytes)
+        zf.writestr("lib/arm64-v8a/libevil.so", elf_bytes)
+    rep_extra = verify_native_integrity(
+        apk_path=apk_extra,
+        manifest=manifest,
+        expected_abis=("arm64-v8a", "x86_64"),
+    )
+    assert rep_extra.verified is False
+    assert any("Unexpected/unregistered" in f for f in rep_extra.failures)
+    assert any("Expected ABI(s) missing" in f for f in rep_extra.failures)
+
+    # Tampered library bytes + cert mismatch + missing NativeIntegrityVerifier
+    apk_tampered = tmp_path / "nat_tampered.apk"
+    with zipfile.ZipFile(apk_tampered, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"x")
+        zf.writestr("lib/arm64-v8a/libdemo.so", elf_bytes + b"\x00\x00")
+    manifest_signed = parse_native_integrity_manifest(
+        json.dumps(
+            {
+                "schema_version": NATIVE_INTEGRITY_SCHEMA_VERSION,
+                "project_name": "NatDemo",
+                "build_id": "b1",
+                "signing_cert_sha256": hashlib.sha256(b"good").hexdigest(),
+                "libraries": [
+                    {
+                        "abi": "arm64-v8a",
+                        "name": "libdemo.so",
+                        "sha256": manifest.libraries[0].sha256,
+                        "size_bytes": len(elf_bytes),
+                        "ownership": "included",
+                    }
+                ],
+            }
+        )
+    )
+    rep_tampered = verify_native_integrity(
+        apk_path=apk_tampered,
+        manifest=manifest_signed,
+        require_runtime_verifier=True,
+        dex_summary=None,
+        actual_cert_sha256_override=hashlib.sha256(b"evil").hexdigest(),
+    )
+    assert rep_tampered.verified is False
+    assert any("tampered/modified" in f for f in rep_tampered.failures)
+    assert any("certificate mismatch" in f for f in rep_tampered.failures)
+    assert any("DEX summary unavailable" in f for f in rep_tampered.failures)
+
+
+def test_android_adapter_validation_and_stage_rules_edge_cases(tmp_path: Path) -> None:
+    """Exercise AndroidPipelineAdapter.validate_project and stage_rules error branches."""
+    from appshield.adapters.android import AndroidPipelineAdapter
+    from appshield.adapters.base import RuleStagingError
+
+    adapter = AndroidPipelineAdapter()
+    assert adapter.validate_project(tmp_path / "missing").is_supported is False
+    f_not_dir = tmp_path / "file.txt"
+    f_not_dir.write_text("x", encoding="utf-8")
+    assert adapter.validate_project(f_not_dir).is_supported is False
+
+    with pytest.raises(RuleStagingError, match="does not exist"):
+        adapter.stage_rules(tmp_path / "missing_stage")
+
+    # Project with -dontobfuscate in rules fails stage_rules
+    proj = tmp_path / "bad_rules_proj"
+    (proj / "app").mkdir(parents=True)
+    (proj / "gradlew").write_text("#!/bin/sh\n", encoding="utf-8")
+    (proj / "gradlew.bat").write_text("@echo off\r\n", encoding="utf-8")
+    (proj / "settings.gradle.kts").write_text('include(":app")\n', encoding="utf-8")
+    (proj / "app" / "proguard-rules.pro").write_text(
+        "-dontobfuscate\n", encoding="utf-8"
+    )
+    (proj / "app" / "build.gradle.kts").write_text(
+        'plugins { id("com.android.application") }\n'
+        'android { buildTypes { getByName("release") { isMinifyEnabled = true; '
+        'proguardFiles("proguard-rules.pro") } } }\n',
+        encoding="utf-8",
+    )
+    insp = adapter.validate_project(proj)
+    assert insp.is_supported is False
+    assert any("-dontobfuscate" in e for e in insp.errors)
+
+
+def test_sandbox_parallel_manifest_and_stage_timings(tmp_path: Path) -> None:
+    """Exercise parallel compute_source_manifest (>32 files) and stage_timings_ms."""
+    from appshield.sandbox import SandboxManager
+
+    src = tmp_path / "src_many"
+    src.mkdir()
+    for idx in range(40):
+        (src / f"f_{idx:02d}.txt").write_text(f"payload-{idx}", encoding="utf-8")
+
+    with SandboxManager(src, staging_parent=tmp_path / "stg") as sb:
+        assert sb.staging_dir.is_dir()
+        sb.verify_source_integrity()
+        assert "pre_integrity_ms" in sb.last_stage_timings_ms
+        assert "file_copy_ms" in sb.last_stage_timings_ms
+        assert "post_integrity_ms" in sb.last_stage_timings_ms
+        assert sb.initial_manifest is not None
+        assert len(sb.initial_manifest.file_hashes) == 40

@@ -211,11 +211,16 @@ def measure_build_matrix(
                 warm_p += ["--native-symbols-out", str(out_dir / f"{name}_{fmt}_syms")]
             _timed(warm_p)
 
-        # Clean build duration (single clean run with offline cache warm)
-        _timed([gradle_cmd, "--no-daemon", "--offline", "clean"], cwd=gradle_cwd)
-        orig_clean_ms = _timed(
-            [gradle_cmd, "--no-daemon", "--offline", "assembleRelease"], cwd=gradle_cwd
-        )
+        # Clean build duration (3 measured runs with offline cache warm)
+        orig_clean_ms: list[float] = []
+        for _ in range(runs):
+            _timed([gradle_cmd, "--no-daemon", "--offline", "clean"], cwd=gradle_cwd)
+            orig_clean_ms.append(
+                _timed(
+                    [gradle_cmd, "--no-daemon", "--offline", "assembleRelease"],
+                    cwd=gradle_cwd,
+                )
+            )
 
         # Cached original build + protect + verify (3 runs)
         orig_cached_ms: list[float] = []
@@ -444,12 +449,40 @@ def export_all_summaries(raw_results: list[dict[str, Any]], out_dir: Path) -> No
         summaries.append(
             summarize_comparative_series(
                 fixture=fx,
+                metric="clean_build_vs_protect_apk",
+                unit="ms",
+                orig_values=[float(x) for x in r["orig_clean_build_ms"]],
+                prot_values=[float(x) for x in r["appshield_protect_apk_ms"]],
+            )
+        )
+        summaries.append(
+            summarize_comparative_series(
+                fixture=fx,
+                metric="clean_build_vs_protect_aab",
+                unit="ms",
+                orig_values=[float(x) for x in r["orig_clean_build_ms"]],
+                prot_values=[float(x) for x in r["appshield_protect_aab_ms"]],
+            )
+        )
+        summaries.append(
+            summarize_comparative_series(
+                fixture=fx,
                 metric="cached_build_vs_protect_apk",
                 unit="ms",
                 orig_values=[float(x) for x in r["orig_cached_build_ms"]],
                 prot_values=[float(x) for x in r["appshield_protect_apk_ms"]],
             )
         )
+        if r.get("orig_total_rss_kb") and r.get("prot_total_rss_kb"):
+            summaries.append(
+                summarize_comparative_series(
+                    fixture=fx,
+                    metric="total_rss",
+                    unit="KB",
+                    orig_values=[float(x) for x in r["orig_total_rss_kb"]],
+                    prot_values=[float(x) for x in r["prot_total_rss_kb"]],
+                )
+            )
         if r.get("orig_cold_start_ms") and r.get("prot_cold_start_ms"):
             summaries.append(
                 summarize_comparative_series(
