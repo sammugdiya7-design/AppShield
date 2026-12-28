@@ -2,25 +2,24 @@
 
 All notable changes to AppShield are documented in this file.
 
-## [0.5.0] — Hardware and Production Validation (`v0.5.0-dev`)
+## [0.5.0] — Hardware, Verification & Architecture Remediation (`v0.5.0`)
 
-> **Status**: Development candidate on `v0.5.0-dev` (unreleased locally).
+> **Status**: Pre-release `v0.5.0` (verified locally across all 5 quality gates and remotely across CI, Android Runtime, 16 KB Page-Size Runtime, Framework Integration, and 3-run Comparative Benchmarks).
 
 ### Added & Changed
+- **Verification Consistency & Strict Mode (Stage C1)**:
+  - Unified terminal, JSON, and CLI exit-code semantics in `appshield/verify_policy.py` and `appshield/verification/`; added `appshield verify --strict` requiring `AUTHENTICATED` signed evidence (`exit 1` otherwise) while preserving advisory default behavior (`Result: ADVISORY`, `exit 0`).
+- **Developer Experience & Doctor Discovery (Stage C1)**:
+  - Updated `appshield/gradle.py` and `appshield/doctor.py` to detect AGP-managed R8 (`com.android.tools.build:builder`) alongside standalone `com.android.tools:r8`, and added deterministic SDK fallback discovery (`ANDROID_HOME` -> `ANDROID_SDK_ROOT` -> `local.properties` -> `LOCALAPPDATA\Android\Sdk` / `$HOME/Android/Sdk`).
+- **Architecture Decomposition & Test Quality (Stages C2–C3)**:
+  - Decomposed `appshield/verify.py` into `appshield/verification/` (`models.py`, `artifact_checks.py`, `dex_checks.py`, `native_checks.py`, `runtime_checks.py`, `engine.py`) with a backward-compatible facade, and extracted `android_preflight.py` and `android_export.py` from `appshield/adapters/android.py`.
+  - Classified all `575` tests with `pytest` tier markers (`531` `unit`, `44` `jvm`, `0` unclassified) with an automated AST guard, lifted coverage to `86.87%`, and added `.github/ISSUE_TEMPLATE/` and `PULL_REQUEST_TEMPLATE.md`.
 - **System AG (Physical ARM64 Validation Tooling)**:
-  - Added non-destructive `scripts/validate_physical_arm64.sh` and `docs/HARDWARE_VALIDATION.md` runbook (no physical ARM64 device was attached during v0.5.0 development).
+  - Added non-destructive `scripts/validate_physical_arm64.sh` and `docs/HARDWARE_VALIDATION.md` runbook (physical ARM64 hardware execution remains unverified).
 - **System AH (16 KB Page-Size Runtime Validation)**:
-  - Added `scripts/validate_16k_runtime.sh` (verifying `getconf PAGE_SIZE == 16384` and scanning logcat for linker alignment failures) and `.github/workflows/page-size-16k.yml` (configured for Linux KVM API 35 `google_apis_ps16k`; not yet remotely executed).
-- **System AI (Key Lifecycle Extensions)**:
-  - Added `validate_key_registry_integrity` and `assess_android_keystore_readiness` in `appshield/key_lifecycle.py` (never claims hardware-backed StrongBox/Android Keystore without live device attestation).
-- **System AJ (SQLite Authorization Persistence)**:
-  - Added `appshield/auth_store.py` (`SQLiteAuthStore`) with versioned idempotent migrations, WAL mode, atomic single-use challenge consumption, revocations, privacy-redacted audit events, `PRAGMA integrity_check`, and online backup/restore.
-- **System AK (Play Integrity Readiness Diagnostic)**:
-  - Added `PlayIntegrityReadiness` and `check_play_integrity_readiness` in `appshield/play_integrity.py` to report missing external prerequisites without fabricating Google responses.
-- **System AL (Reproducible Benchmarks)**:
-  - Added `appshield/benchmarks.py`, `scripts/run_benchmarks.py`, and `docs/BENCHMARKS.md` measuring host-side microbenchmarks while leaving device/Gradle metrics explicitly marked `NOT_MEASURED`.
-- **Tests & Traceability**:
-  - Added `tests/test_v050_hardware_production.py` and `docs/REQUIREMENTS_TRACEABILITY_V050.md`.
+  - Added `scripts/validate_16k_runtime.sh` (`getconf PAGE_SIZE == 16384`) and `.github/workflows/page-size-16k.yml` (verified on API 35 `x86_64` `emu64xa16k` with AGP `8.7.3`).
+- **System AI–AL (Key Lifecycle, SQLite Auth Store, Play Integrity & 3-Run Benchmarks)**:
+  - Added `validate_key_registry_integrity` and `assess_android_keystore_readiness` in `appshield/key_lifecycle.py`, `SQLiteAuthStore` in `appshield/auth_store.py`, `check_play_integrity_readiness` in `appshield/play_integrity.py`, `SandboxManager` stage timing instrumentation + parallel SHA-256 hashing, and 3-run clean-build comparative benchmarks in `scripts/ci_benchmark_runner.py` and `docs/BENCHMARKS.md`.
 
 ## [0.4.0] — Framework Compatibility Expansion (`v0.4.0-dev`)
 

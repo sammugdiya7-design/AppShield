@@ -1,7 +1,7 @@
 # AppShield
 
 [![CI](https://github.com/sammugdiya7-design/AppShield/actions/workflows/ci.yml/badge.svg)](https://github.com/sammugdiya7-design/AppShield/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/sammugdiya7-design/AppShield?include_prereleases)](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.4.0)
+[![Release](https://img.shields.io/github/v/release/sammugdiya7-design/AppShield?include_prereleases)](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.5.0)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
@@ -22,16 +22,14 @@ It is built for Android developers and security engineers who want verifiable R8
 
 ## Installation
 
-AppShield `0.5.0` (unreleased development candidate on `v0.5.0-dev`) requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17+ (`JAVA_HOME`; JDK 21 recommended for Flutter `3.44.6` / AGP `9.0+` / React Native `0.89+`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+` (`8.9` for AGP `8.7.3` 16 KB AABs), and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
+AppShield `0.5.0` requires Python `>=3.10` (`pyyaml>=6.0`). Android protection builds also require OpenJDK 17+ (`JAVA_HOME`; JDK 21 recommended for Flutter `3.44.6` / AGP `9.0+` / React Native `0.89+`), Android SDK (`ANDROID_HOME`, Platform 34+, Build-Tools `34.0.0+`, or `35.0.0+` for 16 KB `zipalign -P 16`), Gradle `8.2+` (`8.9` for AGP `8.7.3` 16 KB AABs), and Android NDK (`30.0.16248370`) + CMake (`3.22.1`) for native code.
 
-The latest publicly downloadable GitHub pre-release is [`v0.4.0`](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.4.0) (previous releases: [v0.3.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.3.0) / [v0.2.1](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.1) / [v0.2.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) / [v0.1.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0); PyPI is not published yet). To install the `0.5.0` development candidate from a local clone or built wheel:
+Install from the [`v0.5.0` GitHub Pre-release](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.5.0) (previous releases: [v0.4.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.4.0) / [v0.3.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.3.0) / [v0.2.1](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.1) / [v0.2.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.2.0) / [v0.1.0](https://github.com/sammugdiya7-design/AppShield/releases/tag/v0.1.0); PyPI is not published yet):
 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -e .
-# Or from a built wheelhouse (include pyyaml for offline --no-index):
-pip install dist/appshield-0.5.0-py3-none-any.whl
+pip install appshield-0.5.0-py3-none-any.whl
 ```
 
 To check offline Gradle/ASM/bundletool caches or bootstrap them with explicit network authorization and checksum verification:

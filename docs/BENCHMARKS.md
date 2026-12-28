@@ -27,22 +27,22 @@ uv run python scripts/run_benchmarks.py --iterations 25 --out dist/benchmarks.js
 | Restart `TotalTime` (APK) | `1543 ms` | After `am force-stop`, `WaitTime: 1598 ms` |
 | `TOTAL PSS` / `TOTAL RSS` (APK) | `18856 KB` / `141728 KB` | Measured via `dumpsys meminfo com.appshield.nativefixture` |
 
-## Comparative CI Benchmarks (Measured, Run `51971440306` on `d94b463`, `ubuntu-latest`, 3 runs)
+## Comparative CI Benchmarks (Measured, Run `52219793221` on `8731742`, `ubuntu-latest`, 3 runs)
 
-| Fixture | Orig APK (B) | Prot APK (B) | Orig AAB (B) | Prot AAB (B) | Orig Clean Build (ms) | Orig Cached Build Median (ms) | Protect APK Median (ms) | Verify APK Median (ms) | Orig Cold Start Median (ms) | Prot Cold Start Median (ms) | Orig PSS Median (KB) | Prot PSS Median (KB) | Verify Exit Codes |
+| Fixture | Orig APK (B) | Prot APK (B) | Orig AAB (B) | Prot AAB (B) | Orig Clean Build Median (ms) | Orig Cached Build Median (ms) | Protect APK Median (ms) | Verify APK Median (ms) | Orig Cold Start Median (ms) | Prot Cold Start Median (ms) | Orig PSS Median (KB) | Prot PSS Median (KB) | Verify Exit Codes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `java_sample` | `12,792` | `12,792` | `4,515` | `9,420` | `11,678.45` | `7,025.96` | `19,084.16` | `432.54` | `689.0` | `602.0` | `18,919` | `19,028` | `[0,0,0,0,0,0]` |
-| `kotlin_sample` | `21,657` | `25,753` | `16,120` | `21,804` | `17,745.78` | `7,966.73` | `25,142.55` | `448.09` | `634.0` | `617.0` | `19,206` | `19,496` | `[0,0,0,0,0,0]` |
-| `native_jni_agp87` | `344,828` | `140,028` | `254,547` | `120,020` | `13,768.22` | `7,620.16` | `22,314.85` | `470.12` | `625.0` | `611.0` | `19,618` | `19,685` | `[0,0,0,0,0,0]` |
-| `flutter_344` | `43,968,249` | `43,968,245` | `44,261,767` | `44,271,384` | `28,631.38` | `8,380.83` | `43,941.68` | `590.31` | `1,153.0` | `1,076.0` | `57,968` | `61,455` | `[0,0,0,0,0,0]` |
-| `react_native_089` | `51,646,805` | `51,646,805` | `37,408,852` | `37,453,205` | `104,849.12` | `12,690.84` | `144,602.44` | `1,007.71` | `692.0` | `530.0` | `43,601` | `45,685` | `[0,0,0,0,0,0]` |
+| `java_sample` | `12,792` | `12,792` | `4,515` | `9,428` | `12,868.58` | `7,729.03` | `20,839.44` | `472.67` | `702.0` | `611.0` | `18,840` | `18,959` | `[0,0,0,0,0,0]` |
+| `kotlin_sample` | `21,657` | `25,753` | `16,120` | `21,801` | `19,272.32` | `8,544.86` | `26,411.62` | `458.11` | `598.0` | `733.0` | `19,209` | `19,413` | `[0,0,0,0,0,0]` |
+| `native_jni_agp87` | `344,828` | `140,028` | `254,547` | `120,025` | `14,395.26` | `7,927.59` | `23,273.87` | `530.07` | `612.0` | `635.0` | `19,481` | `19,594` | `[0,0,0,0,0,0]` |
+| `flutter_344` | `43,968,249` | `43,968,245` | `44,261,769` | `44,271,390` | `46,921.96` | `13,835.49` | `71,065.98` | `994.37` | `1,639.0` | `1,736.0` | `58,063` | `60,355` | `[0,0,0,0,0,0]` |
+| `react_native_089` | `51,646,805` | `51,646,805` | `37,408,855` | `37,453,200` | `151,772.24` | `18,321.89` | `224,569.48` | `1,485.80` | `775.0` | `600.0` | `43,435` | `45,656` | `[0,0,0,0,0,0]` |
 
 Artifact SHA-256 verification (distinct hashes confirm zero reuse across all 5 apps):
-- `java_sample`: orig APK `71b2c816...c2c7` vs prot APK `2e3414b4...0e15` (APK Signature Scheme v2/v3 4 KB block alignment absorbs the small DEX delta that appears in `.aab` `4,515 -> 9,420 B`).
-- `kotlin_sample`: orig APK `0d323b04...4025` vs prot APK `01398524...fb32`.
-- `native_jni_agp87`: orig APK `c9522e89...b39b` vs prot APK `f7bdca83...f70a`.
-- `flutter_344`: orig APK `7fbaeedd...b0c8` vs prot APK `f15a19dc...70ce` (4-byte compressed host entry shift under `zipalign`/R8 while `libapp.so` + `flutter_assets/` are preserved); orig AAB `6efefbb3...2edb` vs prot AAB `5e23562d...bf53`.
-- `react_native_089`: orig APK `edb0b92b...366f` vs prot APK `41beb425...06cd` (4 KB APK signing block padding absorbs host metadata delta); orig AAB `201b7030...94e4` vs prot AAB `91ac3efa...7541`.
+- `java_sample`: orig APK `695d8f5e...7420` vs prot APK `2e3b7d1c...7dbd` (APK Signature Scheme v2/v3 4 KB block alignment absorbs the small DEX delta that appears in `.aab` `4,515 -> 9,428 B`).
+- `kotlin_sample`: orig APK `dbd07d06...d3de` vs prot APK `efcb14fd...64aa`.
+- `native_jni_agp87`: orig APK `54d6cc36...1329` vs prot APK `e89abae6...92cf`.
+- `flutter_344`: orig APK `5d762def...eca7` vs prot APK `0adfe2ac...0e7` (4-byte compressed host entry shift under `zipalign`/R8 while `libapp.so` + `flutter_assets/` are preserved); orig AAB `64ac9b81...78c9` vs prot AAB `158a4321...8746`.
+- `react_native_089`: orig APK `4aa60456...0cd1` vs prot APK `75b54755...3e0a` (4 KB APK signing block padding absorbs host metadata delta); orig AAB `13951921...0a5c` vs prot AAB `a7175f25...e5c6`.
 
 ## Measured vs. Unmeasured Metrics
 
