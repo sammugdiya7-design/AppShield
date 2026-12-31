@@ -74,6 +74,9 @@ from appshield.verification.native_checks import (
     check_nat_int as _check_nat_int,
 )
 from appshield.verification.runtime_checks import (
+    check_ks_01 as _check_ks_01,
+)
+from appshield.verification.runtime_checks import (
     check_lic_auth_01 as _check_lic_auth_01,
 )
 from appshield.verification.runtime_checks import (
@@ -159,6 +162,9 @@ class VerificationEngine:
     ) -> tuple[ObjectiveCheckResult, ObjectiveCheckResult]:
         return _check_lic_auth_01(*args, **kwargs)
 
+    def check_ks_01(self, *args: Any, **kwargs: Any) -> ObjectiveCheckResult:
+        return _check_ks_01(*args, **kwargs)
+
     def _build_disabled_check_result(
         self,
         check_id: str,
@@ -230,6 +236,9 @@ class VerificationEngine:
         expected_package_name: str | None = None,
         licensing_runtime_executed: bool = False,
         protected_target_hashes: list[str] | None = None,
+        android_keystore_config: Any = None,
+        keystore_observed_level: Any = None,
+        keystore_runtime_executed: bool = False,
         evidence_provenance: str = "IN_MEMORY",
     ) -> VerificationReport:
         """
@@ -754,6 +763,29 @@ class VerificationEngine:
                     )
                 )
 
+        ks_enabled = bool(
+            android_keystore_config is not None and android_keystore_config.enabled
+        )
+        if "CHK-KS-01" in enabled_check_ids or ks_enabled:
+            checks.append(
+                self.check_ks_01(
+                    resolved_apk if resolved_apk.is_file() else None,
+                    keystore_config=android_keystore_config,
+                    dex_summary=dex_summary,
+                    observed_security_level=keystore_observed_level,
+                    runtime_executed=keystore_runtime_executed,
+                )
+                if verification_enabled
+                else self._build_disabled_check_result(
+                    "CHK-KS-01",
+                    "Opt-In Android Keystore Integration",
+                    "android_keystore",
+                    "android_keystore",
+                    verification_enabled,
+                    ks_enabled,
+                )
+            )
+
         summary_counts: dict[str, int] = {
             "total_checks": len(checks),
             "passed": sum(1 for c in checks if c.status == "PASS"),
@@ -803,6 +835,8 @@ class VerificationEngine:
         if lic_required:
             mandatory_ids.add("CHK-LIC-01")
             mandatory_ids.add("CHK-AUTH-01")
+        if ks_enabled:
+            mandatory_ids.add("CHK-KS-01")
 
         mandatory_all_pass = all(
             any(

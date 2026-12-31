@@ -83,6 +83,7 @@ OPTIONAL_VERIFICATION_CHECKS: tuple[str, ...] = (
     "runtime_defense",
     "licensing",
     "authenticity",
+    "android_keystore",
 )
 
 CHECK_KEY_TO_ID: dict[str, str] = {
@@ -101,6 +102,7 @@ CHECK_KEY_TO_ID: dict[str, str] = {
     "runtime_defense": "CHK-RTD-01",
     "licensing": "CHK-LIC-01",
     "authenticity": "CHK-AUTH-01",
+    "android_keystore": "CHK-KS-01",
 }
 
 SUPPORTED_SELECTION_MODES: tuple[str, ...] = ("explicit", "all_app_classes")
@@ -108,6 +110,12 @@ SUPPORTED_CONCAT_MODES: tuple[str, ...] = ("desugar", "exclude", "fail")
 SUPPORTED_NATIVE_MODES: tuple[str, ...] = ("discover", "inspect", "compile", "protect")
 SUPPORTED_RUNTIME_DEFENSE_MODES: tuple[str, ...] = ("monitor", "enforce")
 SUPPORTED_LICENSING_MODES: tuple[str, ...] = ("enforce", "monitor", "development")
+SUPPORTED_KEYSTORE_SECURITY_LEVELS: tuple[str, ...] = ("strongbox", "tee", "software")
+SUPPORTED_KEYSTORE_FALLBACK_POLICIES: tuple[str, ...] = (
+    "fail_closed",
+    "tee_only",
+    "allow_software",
+)
 NATIVE_EXPORT_SYMBOL_REGEX = re.compile(r"^[A-Za-z_][A-Za-z0-9_*?]*$")
 SUPPORTED_ANDROID_ABIS: tuple[str, ...] = (
     "arm64-v8a",
@@ -1272,6 +1280,132 @@ def validate_android_release_task(
 
 
 @dataclass
+class AndroidKeystoreConfig:
+    """
+    Opt-in Android Keystore integration for device-generated application keys
+    and local data protection (AES-256-GCM).
+
+    Disabled by default (`enabled: false`). Device-generated Keystore keys
+    protect data created on the device; they do NOT protect packaged build-time
+    secrets without a suitable provisioning design.
+    """
+
+    enabled: bool = False
+    key_alias_prefix: str = "appshield_device_key"
+    preferred_security_level: str = "tee"
+    fallback_policy: str = "fail_closed"
+    require_user_authentication: bool = False
+    invalidated_by_biometric_enrollment: bool = False
+    allow_backup_of_encrypted_blobs: bool = False
+    min_sdk_for_keystore: int = 23
+    rotation_retain_previous_generations: int = 1
+
+
+ALLOWED_ANDROID_KEYSTORE_KEYS: frozenset[str] = frozenset(
+    {
+        "enabled",
+        "key_alias_prefix",
+        "preferred_security_level",
+        "fallback_policy",
+        "require_user_authentication",
+        "invalidated_by_biometric_enrollment",
+        "allow_backup_of_encrypted_blobs",
+        "min_sdk_for_keystore",
+        "rotation_retain_previous_generations",
+    }
+)
+
+
+def validate_android_keystore_config(raw_ks: Any) -> AndroidKeystoreConfig:
+    """Validate and parse the optional `android_keystore` configuration section."""
+    if raw_ks is None:
+        return AndroidKeystoreConfig()
+    if not isinstance(raw_ks, dict):
+        raise ConfigValidationError("'android_keystore' section must be a dictionary.")
+
+    unknown = sorted(set(raw_ks.keys()) - ALLOWED_ANDROID_KEYSTORE_KEYS)
+    if unknown:
+        raise ConfigValidationError(
+            f"Unknown key(s) in 'android_keystore': {', '.join(unknown)}. "
+            f"Supported keys: {', '.join(sorted(ALLOWED_ANDROID_KEYSTORE_KEYS))}."
+        )
+
+    bool_values: dict[str, bool] = {}
+    for key, default in (
+        ("enabled", False),
+        ("require_user_authentication", False),
+        ("invalidated_by_biometric_enrollment", False),
+        ("allow_backup_of_encrypted_blobs", False),
+    ):
+        val = raw_ks.get(key, default)
+        if not isinstance(val, bool):
+            raise ConfigValidationError(f"'android_keystore.{key}' must be a boolean.")
+        bool_values[key] = val
+
+    raw_prefix = raw_ks.get("key_alias_prefix", "appshield_device_key")
+    if (
+        not isinstance(raw_prefix, str)
+        or not raw_prefix.strip()
+        or not re.fullmatch(r"[A-Za-z0-9._-]+", raw_prefix.strip())
+    ):
+        raise ConfigValidationError(
+            "'android_keystore.key_alias_prefix' must be a non-empty identifier "
+            "using only [A-Za-z0-9._-]."
+        )
+    key_alias_prefix = raw_prefix.strip()
+
+    raw_level = raw_ks.get("preferred_security_level", "tee")
+    if (
+        not isinstance(raw_level, str)
+        or raw_level not in SUPPORTED_KEYSTORE_SECURITY_LEVELS
+    ):
+        raise ConfigValidationError(
+            f"Invalid 'android_keystore.preferred_security_level': {raw_level!r}. "
+            f"Supported values: {', '.join(SUPPORTED_KEYSTORE_SECURITY_LEVELS)}."
+        )
+
+    raw_fallback = raw_ks.get("fallback_policy", "fail_closed")
+    if (
+        not isinstance(raw_fallback, str)
+        or raw_fallback not in SUPPORTED_KEYSTORE_FALLBACK_POLICIES
+    ):
+        raise ConfigValidationError(
+            f"Invalid 'android_keystore.fallback_policy': {raw_fallback!r}. "
+            f"Supported values: {', '.join(SUPPORTED_KEYSTORE_FALLBACK_POLICIES)}."
+        )
+
+    min_sdk = raw_ks.get("min_sdk_for_keystore", 23)
+    if isinstance(min_sdk, bool) or not isinstance(min_sdk, int) or min_sdk < 23:
+        raise ConfigValidationError(
+            "'android_keystore.min_sdk_for_keystore' must be an integer >= 23."
+        )
+
+    retain_gens = raw_ks.get("rotation_retain_previous_generations", 1)
+    if (
+        isinstance(retain_gens, bool)
+        or not isinstance(retain_gens, int)
+        or not (0 <= retain_gens <= 10)
+    ):
+        raise ConfigValidationError(
+            "'android_keystore.rotation_retain_previous_generations' must be an integer between 0 and 10."
+        )
+
+    return AndroidKeystoreConfig(
+        enabled=bool_values["enabled"],
+        key_alias_prefix=key_alias_prefix,
+        preferred_security_level=raw_level,
+        fallback_policy=raw_fallback,
+        require_user_authentication=bool_values["require_user_authentication"],
+        invalidated_by_biometric_enrollment=bool_values[
+            "invalidated_by_biometric_enrollment"
+        ],
+        allow_backup_of_encrypted_blobs=bool_values["allow_backup_of_encrypted_blobs"],
+        min_sdk_for_keystore=min_sdk,
+        rotation_retain_previous_generations=retain_gens,
+    )
+
+
+@dataclass
 class AppShieldConfig:
     version: str
     project_name: str
@@ -1286,6 +1420,9 @@ class AppShieldConfig:
     )
     runtime_defense: RuntimeDefenseConfig = field(default_factory=RuntimeDefenseConfig)
     licensing: LicensingConfig = field(default_factory=LicensingConfig)
+    android_keystore: AndroidKeystoreConfig = field(
+        default_factory=AndroidKeystoreConfig
+    )
     profile: str | None = None
     config_source: Path | None = None
 
@@ -1419,6 +1556,17 @@ class AppShieldConfig:
                     "fail_open": self.licensing.server_authorization.fail_open,
                     "play_integrity_enabled": self.licensing.server_authorization.play_integrity_enabled,
                 },
+            },
+            "android_keystore": {
+                "enabled": self.android_keystore.enabled,
+                "key_alias_prefix": self.android_keystore.key_alias_prefix,
+                "preferred_security_level": self.android_keystore.preferred_security_level,
+                "fallback_policy": self.android_keystore.fallback_policy,
+                "require_user_authentication": self.android_keystore.require_user_authentication,
+                "invalidated_by_biometric_enrollment": self.android_keystore.invalidated_by_biometric_enrollment,
+                "allow_backup_of_encrypted_blobs": self.android_keystore.allow_backup_of_encrypted_blobs,
+                "min_sdk_for_keystore": self.android_keystore.min_sdk_for_keystore,
+                "rotation_retain_previous_generations": self.android_keystore.rotation_retain_previous_generations,
             },
         }
 
@@ -1825,6 +1973,11 @@ def validate_and_parse_config(
         base_dir=base_dir,
     )
 
+    # 10. Opt-in Android Keystore configuration (disabled by default)
+    android_keystore_config = validate_android_keystore_config(
+        raw_data.get("android_keystore")
+    )
+
     raw_profile = raw_data.get("profile")
     cfg_obj = AppShieldConfig(
         version=version,
@@ -1838,6 +1991,7 @@ def validate_and_parse_config(
         native_protection=native_protection_config,
         runtime_defense=runtime_defense_config,
         licensing=licensing_config,
+        android_keystore=android_keystore_config,
         config_source=source_path,
     )
     if raw_profile is not None:

@@ -925,6 +925,21 @@ def run_doctor_checks(
     return reports
 
 
+def get_android_keystore_doctor_report(config: Any = None) -> dict[str, Any]:
+    """
+    Report Android Keystore configuration and capability status for `appshield doctor`.
+    Explicitly separates config support, local observed security level,
+    runtime verification status, and independent hardware attestation.
+    """
+    from appshield.android_keystore import build_keystore_status_report
+    from appshield.config import AndroidKeystoreConfig
+
+    ks_cfg = getattr(config, "android_keystore", None)
+    if not isinstance(ks_cfg, AndroidKeystoreConfig):
+        ks_cfg = AndroidKeystoreConfig()
+    return build_keystore_status_report(ks_cfg).to_dict()
+
+
 def get_offline_dependency_cache_reports(
     gradle_user_home: Path | None = None,
 ) -> list[ToolReport]:

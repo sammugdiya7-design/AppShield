@@ -502,6 +502,26 @@ def cmd_doctor(project_dir: Path | None = None, config: Any = None) -> int:
         for tip in compat.setup_guidance[:3]:
             print(f"  Guide : {tip}")
 
+    from appshield.doctor import get_android_keystore_doctor_report
+
+    ks_doc = get_android_keystore_doctor_report(config=config)
+    print("-----------------------------------------------------------------")
+    print("Android Keystore Status (FR-022 Opt-In Device Key Protection):")
+    print(f"  Config Status                 : {ks_doc['config_status']}")
+    print(
+        f"  Local Observed Security Level : {ks_doc['local_observed_security_level']}"
+    )
+    print(f"  Runtime Verification Status   : {ks_doc['runtime_verification_status']}")
+    print(
+        f"  Hardware Attestation Verified : {ks_doc['hardware_attestation_verified']}"
+    )
+    print(
+        f"  Policy                        : preferred={ks_doc['preferred_security_level']}, "
+        f"fallback={ks_doc['fallback_policy']}"
+    )
+    for hint in ks_doc.get("recovery_instructions", [])[:2]:
+        print(f"  Recovery/Note                 : {hint}")
+
     print("-----------------------------------------------------------------")
     if all_required_ok:
         print("Status: All required prerequisites are met.")
@@ -906,6 +926,7 @@ def cmd_verify(
     native_protection_config = None
     runtime_defense_config = None
     licensing_config = None
+    android_keystore_config = None
     expected_package_name = None
     if config_path is not None:
         try:
@@ -916,6 +937,7 @@ def cmd_verify(
             native_protection_config = cfg.native_protection
             runtime_defense_config = cfg.runtime_defense
             licensing_config = cfg.licensing
+            android_keystore_config = cfg.android_keystore
             expected_package_name = cfg.licensing.expected_package_name
             if cfg.platform == "android" and cfg.android:
                 signing_config = cfg.android.signing
@@ -1052,6 +1074,7 @@ def cmd_verify(
             runtime_defense_config=runtime_defense_config,
             licensing_config=licensing_config,
             expected_package_name=expected_package_name,
+            android_keystore_config=android_keystore_config,
         )
     except (
         AppShieldError,
@@ -1318,6 +1341,7 @@ def cmd_keys(parsed_args: argparse.Namespace) -> int:
     from appshield.key_lifecycle import (
         KeyLifecycleError,
         KeyRegistry,
+        assess_android_keystore_readiness,
         assess_hardware_backed_keystore,
         load_key_registry,
         register_public_key,
@@ -1337,6 +1361,7 @@ def cmd_keys(parsed_args: argparse.Namespace) -> int:
     try:
         if sub == "assess-hardware":
             info = assess_hardware_backed_keystore()
+            ks_info = assess_android_keystore_readiness()
             print(f"Host Platform             : {info.host_platform}")
             print(
                 f"Host Hardware Keystore    : {'SUPPORTED' if info.host_hardware_keystore_supported else 'NOT IMPLEMENTED'}"
@@ -1346,6 +1371,10 @@ def cmd_keys(parsed_args: argparse.Namespace) -> int:
             )
             print(f"Host KMS / HSM            : {info.host_kms_hsm_required}")
             print(f"Summary                   : {info.summary}")
+            print(f"Android Keystore Status   : {ks_info['status']}")
+            print(
+                f"Hardware Attestation      : {'VERIFIED' if ks_info['android_keystore_attestation_verified'] else 'UNVERIFIED (requires live device attestation)'}"
+            )
             return 0
         if sub == "register":
             reg = (

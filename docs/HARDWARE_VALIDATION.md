@@ -6,9 +6,9 @@ This document records the current hardware validation status for AppShield v0.5.
 
 | Target | Status | Notes |
 | --- | --- | --- |
-| Physical ARM64 device (`arm64-v8a`) | Not verified (hardware unavailable) | No physical device attached during v0.5.0 development (`adb devices -l` empty). |
+| Physical ARM64 device (`arm64-v8a`) | Not verified (hardware unavailable) | No physical device attached (`adb devices -l` empty). Physical TEE/StrongBox hardware-backed Android Keystore and remote key attestation also require a physical device. |
 | 16 KB page-size runtime (`PAGE_SIZE=16384`) | **Verified in CI (`51397024877`)** | Real `google/sdk_gphone16k_x86_64/emu64xa16k:15` (`PAGE_SIZE=16384`, `API_LEVEL=35`). Protected APK (`zipalign -P 16` OK) and AAB-derived `universal.apk` both installed, launched, logged `JNI_RESULT=NATIVE_JNI_OK:49`, and restarted with zero app/linker errors. |
-| 4 KB x86_64 emulator runtime (API 34) | Verified in v0.4.0 CI | Protected APK/AAB, Flutter 3.44.6, and React Native 0.89.1 smoke tests passed on Linux KVM runners. |
+| 4 KB x86_64 emulator runtime (API 34) | Verified in CI | Protected APK/AAB, Flutter 3.44.6, React Native 0.89.1, and Android Keystore integration (`tests/fixtures/android_keystore_sample`, software-backed fallback policy) smoke tests run on Linux KVM runners. |
 
 A 4 KB runtime pass never establishes 16 KB page-size compatibility.
 

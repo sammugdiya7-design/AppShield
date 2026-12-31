@@ -235,3 +235,90 @@ def check_lic_auth_01(
         details=details,
     )
     return lic_res, auth_res
+
+
+def check_ks_01(
+    apk_path: Path | None,
+    *,
+    keystore_config: Any = None,
+    dex_summary: ApkDexSummary | None = None,
+    observed_security_level: Any = None,
+    runtime_executed: bool = False,
+) -> ObjectiveCheckResult:
+    """
+    CHK-KS-01: Opt-In Android Keystore Integration Verification.
+
+    Verifies staged AppShieldKeystoreManager DEX presence and
+    appshield_keystore_config.json policy asset. Explicitly distinguishes
+    config support, local observed KeyInfo security level, and unverified
+    remote hardware attestation.
+    """
+    from appshield.android_keystore import verify_android_keystore_artifact
+    from appshield.config import AndroidKeystoreConfig
+
+    proves = (
+        "Verifies AppShieldKeystoreManager DEX presence and packaged "
+        "appshield_keystore_config.json policy consistency."
+    )
+    does_not_prove = (
+        "Static packaging does not prove on-device TEE/StrongBox hardware availability "
+        "or independently verified hardware attestation, nor can device-generated keys "
+        "protect packaged build-time secrets without external provisioning."
+    )
+
+    cfg = (
+        keystore_config
+        if isinstance(keystore_config, AndroidKeystoreConfig)
+        else AndroidKeystoreConfig()
+    )
+    if not cfg.enabled:
+        return ObjectiveCheckResult(
+            check_id="CHK-KS-01",
+            name="Opt-In Android Keystore Integration",
+            category="android_keystore",
+            outcome="UNSUPPORTED",
+            status="SKIPPED",
+            what_it_proves=proves,
+            what_it_does_not_prove=does_not_prove,
+            observed_metric="Android Keystore disabled (android_keystore.enabled=false).",
+            details={"enabled": False, "status": "UNAVAILABLE"},
+        )
+
+    ok, ks_status, failures, details = verify_android_keystore_artifact(
+        apk_path=apk_path,
+        dex_summary=dex_summary,
+        keystore_config=cfg,
+        observed_security_level=observed_security_level,
+        runtime_executed=runtime_executed,
+    )
+    details["ks_status"] = ks_status
+
+    if not ok:
+        return ObjectiveCheckResult(
+            check_id="CHK-KS-01",
+            name="Opt-In Android Keystore Integration",
+            category="android_keystore",
+            outcome="FAILED",
+            status="FAIL",
+            what_it_proves=proves,
+            what_it_does_not_prove=does_not_prove,
+            observed_metric="; ".join(failures[:4]),
+            details=details,
+            recommendation="Rebuild with android_keystore.enabled: true and ensure R8 preserves com.appshield.keystore.**.",
+        )
+
+    return ObjectiveCheckResult(
+        check_id="CHK-KS-01",
+        name="Opt-In Android Keystore Integration",
+        category="android_keystore",
+        outcome="VERIFIED" if runtime_executed else "HEURISTIC",
+        status="PASS",
+        what_it_proves=proves,
+        what_it_does_not_prove=does_not_prove,
+        observed_metric=(
+            f"Android Keystore staged (preferred={cfg.preferred_security_level}, "
+            f"fallback={cfg.fallback_policy}, runtime_status={ks_status}, "
+            f"hardware_attestation_verified=False)."
+        ),
+        details=details,
+    )

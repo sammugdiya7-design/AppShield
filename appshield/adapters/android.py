@@ -1160,6 +1160,32 @@ class AndroidPipelineAdapter(PlatformAdapter):
                                     f"Staged System C6 runtime integrity verifier: '{j_path.name}'."
                                 )
 
+                if config.android_keystore.enabled:
+                    from appshield.android_keystore import stage_android_keystore
+
+                    ks_app_dir = (
+                        staging_dir / "app"
+                        if (staging_dir / "app").is_dir()
+                        else staging_dir
+                    )
+                    ks_stage_info = stage_android_keystore(
+                        app_module_dir=ks_app_dir,
+                        cfg=config.android_keystore,
+                    )
+                    if staged_rules_file.is_file():
+                        existing_rules = staged_rules_file.read_text(encoding="utf-8")
+                        ks_keep = (
+                            "\n-keep class com.appshield.keystore.** {\n    *;\n}\n"
+                        )
+                        staged_rules_file.write_text(
+                            existing_rules + ks_keep, encoding="utf-8"
+                        )
+                    logs.append(
+                        "Staged opt-in Android Keystore manager "
+                        f"(preferred={ks_stage_info.get('preferred_security_level')}, "
+                        f"fallback={ks_stage_info.get('fallback_policy')})."
+                    )
+
                 # 7. Execute Gradle build inside staging sandbox
                 if runner is not None:
                     active_runner = runner
@@ -1475,6 +1501,7 @@ class AndroidPipelineAdapter(PlatformAdapter):
                     runtime_defense_hmac_key=rtd_hmac_key,
                     licensing_config=config.licensing,
                     expected_package_name=config.licensing.expected_package_name,
+                    android_keystore_config=config.android_keystore,
                 )
 
                 # 12. Verify original source tree immutability BEFORE publishing ANY output, mapping, or report

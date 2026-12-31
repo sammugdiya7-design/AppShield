@@ -517,6 +517,22 @@ class VerificationReport:
             return "NOT READY (Unsigned artifact; Android OS requires an APK signature for installation)"
         return "NOT READY (APK structure, alignment, or signature checks incomplete)"
 
+    @property
+    def android_keystore_status(self) -> str:
+        """Opt-in Android Keystore status distinguishing config, local level, and attestation."""
+        ks_chk = next(
+            (c for c in self.objective_checks if c.check_id == "CHK-KS-01"), None
+        )
+        if ks_chk is None or ks_chk.status == "SKIPPED":
+            return "UNAVAILABLE"
+        if ks_chk.status == "FAIL":
+            return "UNAVAILABLE (FAILED)"
+        ks_status = str(
+            ks_chk.details.get("ks_status") or "RUNTIME_VERIFICATION_PENDING"
+        )
+        att = bool(ks_chk.details.get("hardware_attestation_verified", False))
+        return f"{ks_status} (hardware_attestation_verified={att})"
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "audit_version": self.audit_version,
@@ -540,6 +556,7 @@ class VerificationReport:
             "is_licensing_verified": self.is_licensing_verified,
             "is_authenticity_verified": self.is_authenticity_verified,
             "licensing_status": self.licensing_status,
+            "android_keystore_status": self.android_keystore_status,
             "protection_tier": self.protection_tier,
             "is_verified_protected": self.is_verified_protected,
             "verification_status": self.verification_status,
