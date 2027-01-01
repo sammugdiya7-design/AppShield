@@ -8,8 +8,10 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -157,6 +159,7 @@ def test_windows_adapter_stage_and_protect_mocked_and_errors(
     res = adapter.stage_and_protect(cfg)
     assert res.success is True
     assert res.audit_report_path is not None and res.audit_report_path.is_file()
+    assert res.audit_report_path is not None
     rep = json.loads(res.audit_report_path.read_text(encoding="utf-8"))
     assert rep["artifacts_count"] == 2
     assert (out_dir / "windows_release" / "appsettings.json").is_file()
@@ -252,6 +255,7 @@ def test_ios_adapter_stage_and_protect_mocked_and_errors(
     res = adapter.stage_and_protect(cfg)
     assert res.success is True
     assert res.audit_report_path is not None
+    assert res.audit_report_path is not None
     rep = json.loads(res.audit_report_path.read_text(encoding="utf-8"))
     assert "SampleConfig.json" in rep["resource_bundle_files"]
     assert rep["dsym_count"] >= 1
@@ -310,7 +314,7 @@ def test_play_integrity_decode_verdict_branches(
         endpoint_template="https://playintegrity.invalid/{package_name}:decodeIntegrityToken",
     )
 
-    def _mock_resp(payload: dict[str, object]) -> None:
+    def _mock_resp(payload: Mapping[str, object]) -> None:
         class _Resp:
             def __enter__(self) -> object:
                 return self
@@ -631,8 +635,8 @@ def test_verification_report_status_properties() -> None:
 
     def _chk(
         cid: str,
-        status: str = "PASS",
-        outcome: str = "VERIFIED",
+        status: Any = "PASS",
+        outcome: Any = "VERIFIED",
         metric: str = "ok",
         details: dict[str, object] | None = None,
     ) -> ObjectiveCheckResult:
@@ -819,6 +823,7 @@ def test_windows_dev_signing_and_signing_cert_extraction(
     monkeypatch.setattr("subprocess.run", fake_sign_run)
     res = WindowsPipelineAdapter().stage_and_protect(cfg)
     assert res.success is True
+    assert res.audit_report_path is not None
     rep = json.loads(res.audit_report_path.read_text(encoding="utf-8"))
     assert rep["signing_mode"] == "development_self_signed"
 

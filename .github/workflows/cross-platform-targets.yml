@@ -223,11 +223,9 @@ jobs:
             -scheme IosSampleApp \
             -configuration Release \
             -sdk iphonesimulator \
-            -destination "platform=iOS Simulator,id=$UDID" \
+            -destination "id=$UDID" \
             -derivedDataPath "$VAL_ROOT/uitest_derived" \
-            CODE_SIGN_IDENTITY= \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGN_IDENTITY="-"
 
           xcrun simctl shutdown "$UDID" || true
           git diff --exit-code tests/fixtures/
@@ -296,7 +294,10 @@ jobs:
             fi
             sleep 1
           done
-          curl -sk --fail https://127.0.0.1:18443/v1/ready | grep -q '"ready": true'
+          if ! curl -sk --fail https://127.0.0.1:18443/v1/ready | grep -q '"ready": true'; then
+            docker logs appshield-auth-ci || true
+            exit 1
+          fi
 
           python - <<'PY'
           import json, ssl, urllib.request

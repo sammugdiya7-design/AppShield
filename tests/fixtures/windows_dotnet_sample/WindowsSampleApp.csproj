@@ -5,6 +5,7 @@
     <AssemblyName>WindowsSampleApp</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <DefaultItemExcludes>$(DefaultItemExcludes);WindowsSampleLib\**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="WindowsSampleLib\WindowsSampleLib.csproj" />
