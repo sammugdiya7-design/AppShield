@@ -1,0 +1,23 @@
+services:
+  appshield-auth:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    ports:
+      - "8443:8443"
+    environment:
+      APPSHIELD_AUTH_MODE: production
+      APPSHIELD_AUTH_HOST: 0.0.0.0
+      APPSHIELD_AUTH_PORT: 8443
+      APPSHIELD_AUTH_DB_PATH: /var/lib/appshield/auth.db
+      APPSHIELD_AUTH_PRIVATE_KEY_PATH: /run/secrets/auth_priv.pem
+      APPSHIELD_AUTH_PUBLIC_KEY_PATH: /run/secrets/auth_pub.pem
+      APPSHIELD_AUTH_TLS_CERT_PATH: /run/secrets/tls_cert.pem
+      APPSHIELD_AUTH_TLS_KEY_PATH: /run/secrets/tls_key.pem
+      APPSHIELD_AUTH_ADMIN_TOKEN: "${APPSHIELD_AUTH_ADMIN_TOKEN:?set APPSHIELD_AUTH_ADMIN_TOKEN}"
+    volumes:
+      - appshield_auth_data:/var/lib/appshield
+    restart: unless-stopped
+
+volumes:
+  appshield_auth_data:

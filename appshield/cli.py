@@ -604,9 +604,9 @@ def cmd_protect(
     print(f"  - Output Dir   : {config.output.dir}")
 
     # Validate target platform
-    if config.platform != "android":
+    if config.platform not in ("android", "windows", "ios"):
         print(
-            f"Error: Platform '{config.platform}' is not supported yet (only 'android' is supported in v1).",
+            f"Error: Platform '{config.platform}' is not supported.",
             file=sys.stderr,
         )
         return 1
@@ -621,11 +621,44 @@ def cmd_protect(
 
     if not config.input.project_dir.is_dir():
         print(
-            f"Error: Input project path is not a directory: '{config.input.project_dir}'. "
-            "AppShield requires a supported Android Gradle project root.",
+            f"Error: Input project path is not a directory: '{config.input.project_dir}'.",
             file=sys.stderr,
         )
         return 1
+
+    if config.platform in ("windows", "ios"):
+        from appshield.adapters.ios import IosPipelineAdapter
+        from appshield.adapters.windows import WindowsPipelineAdapter
+
+        plat_adapter = (
+            WindowsPipelineAdapter()
+            if config.platform == "windows"
+            else IosPipelineAdapter()
+        )
+        try:
+            result = plat_adapter.stage_and_protect(
+                config=config,
+                allow_production_signing=allow_production_signing,
+            )
+        except (AppShieldError, OSError) as e:
+            print(f"Operational Error ({type(e).__name__}): {e}", file=sys.stderr)
+            return 1
+        for log_msg in result.logs:
+            print(f"  [PIPELINE] {log_msg}")
+        print("-----------------------------------------------------------------")
+        if not result.success:
+            print("Verification Status: REJECTED")
+            print(
+                f"Protection FAILED: {result.error_message or 'Platform pipeline failed'}",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"Protection SUCCEEDED: '{result.protected_artifact_path}'")
+        print(f"  - Platform       : {config.platform}")
+        print(f"  - Protection Tier: {result.protection_tier}")
+        if result.audit_report_path:
+            print(f"Audit Report: '{result.audit_report_path}'")
+        return 0
 
     # Validate output destination and check overwrite guard
     artifact_ext = "aab" if config.android.artifact_format == "aab" else "apk"

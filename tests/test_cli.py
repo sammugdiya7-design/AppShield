@@ -214,7 +214,7 @@ def test_cli_protect_overwrite_allowed(tmp_path: Path, capsys):
 
 
 def test_cli_protect_unsupported_platform(tmp_path: Path, capsys):
-    """'appshield protect' rejects platforms other than android in v1 MVP."""
+    """'appshield protect' validates iOS project layout and rejects empty/non-Xcode dirs."""
     proj = tmp_path / "ios_proj"
     proj.mkdir()
 
@@ -233,7 +233,7 @@ def test_cli_protect_unsupported_platform(tmp_path: Path, capsys):
     code = main(["protect", "-c", str(cfg)])
     assert code == 1
     captured = capsys.readouterr()
-    assert "Platform 'ios' is not supported yet" in captured.err
+    assert "No .xcodeproj" in captured.err
 
 
 def test_cli_protect_flags_forwarded(tmp_path: Path, capsys):

@@ -23,7 +23,9 @@ from appshield.adapters.base import (
     UnsupportedProjectError,
 )
 from appshield.adapters.flutter import FlutterAndroidAdapter
+from appshield.adapters.ios import IosPipelineAdapter
 from appshield.adapters.react_native import ReactNativeAndroidAdapter
+from appshield.adapters.windows import WindowsPipelineAdapter
 
 __all__ = [
     "APPSHIELD_STANDARD_R8_RULES",
@@ -32,6 +34,7 @@ __all__ = [
     "AndroidPipelineAdapter",
     "ConfigurationInspectionError",
     "FlutterAndroidAdapter",
+    "IosPipelineAdapter",
     "PlatformAdapter",
     "PrerequisiteCheck",
     "ProjectInspection",
@@ -39,6 +42,7 @@ __all__ = [
     "ReactNativeAndroidAdapter",
     "RuleStagingError",
     "UnsupportedProjectError",
+    "WindowsPipelineAdapter",
     "extract_block",
     "extract_release_block",
 ]

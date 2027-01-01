@@ -1,0 +1,181 @@
+name: Cross-Platform Targets & Auth Validation
+
+on:
+  push:
+    branches: [ "master", "production-readiness-dev" ]
+  pull_request:
+    branches: [ "master", "production-readiness-dev" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-target-validation:
+    name: Windows .NET Target Build & Execution
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install AppShield
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Build, inspect, and execute Windows .NET fixture via AppShield
+        shell: pwsh
+        run: |
+          $val = Join-Path $env:TEMP "appshield_win_ci"
+          if (Test-Path $val) { Remove-Item -Recurse -Force $val }
+          New-Item -ItemType Directory -Path $val | Out-Null
+          $fixture = (Resolve-Path "tests/fixtures/windows_dotnet_sample").Path
+          $outDir = Join-Path $val "out"
+          $cfg = @{
+            version = "1.0"
+            project_name = "WinSampleCI"
+            platform = "windows"
+            input = @{
+              project_dir = $fixture
+              verify_source_immutability = $true
+            }
+            output = @{
+              dir = $outDir
+              overwrite_existing = $true
+            }
+          } | ConvertTo-Json -Depth 4
+          $cfgPath = Join-Path $val "win_ci.json"
+          $cfg | Set-Content -Path $cfgPath -Encoding UTF8
+
+          appshield protect --config $cfgPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $reportPath = Join-Path $outDir "windows_verification_report.json"
+          $rep = Get-Content $reportPath -Raw | ConvertFrom-Json
+          if ($rep.artifacts_count -lt 1) { throw "No PE artifacts reported" }
+          if (-not $rep.source_immutability_verified) { throw "Source immutability not verified" }
+
+          $exePath = Join-Path $outDir "windows_release\WindowsSampleApp.exe"
+          $runOut = & $exePath
+          Write-Output $runOut
+          if ($LASTEXITCODE -ne 0) { throw "WindowsSampleApp.exe exited with $LASTEXITCODE" }
+          if (-not ($runOut -match "APPSHIELD_WIN_SAMPLE_OK checksum=42")) {
+            throw "Expected runtime marker missing: $runOut"
+          }
+          git diff --exit-code tests/fixtures/
+
+  ios-simulator-validation:
+    name: iOS Xcode Build & Simulator Execution
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install AppShield
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Build, inspect, and run Swift iOS fixture on Simulator
+        run: |
+          VAL_ROOT="/tmp/appshield_ios_ci"
+          rm -rf "$VAL_ROOT" && mkdir -p "$VAL_ROOT"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          val = Path("/tmp/appshield_ios_ci")
+          (val / "ios_ci.json").write_text(json.dumps({
+              "version": "1.0",
+              "project_name": "IosSampleCI",
+              "platform": "ios",
+              "input": {
+                  "project_dir": str(Path("tests/fixtures/ios_swift_sample").resolve()),
+                  "verify_source_immutability": True,
+              },
+              "output": {"dir": str(val / "out"), "overwrite_existing": True},
+          }))
+          PY
+
+          appshield protect --config "$VAL_ROOT/ios_ci.json"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          rep = json.loads(Path("/tmp/appshield_ios_ci/out/ios_verification_report.json").read_text())
+          assert rep["platform"] == "ios"
+          assert rep["distribution_signed"] is False
+          assert rep["physical_device_verified"] is False
+          assert rep["source_immutability_verified"] is True
+          assert rep["macho_metadata"] is not None
+          print("IOS_REPORT_OK:", rep["macho_metadata"])
+          PY
+
+          UDID=$(xcrun simctl list devices available -j | python -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          for rt, devs in data.get('devices', {}).items():
+              if 'iOS' in rt:
+                  for d in devs:
+                      if d.get('isAvailable'):
+                          print(d['udid'])
+                          sys.exit(0)
+          sys.exit(1)
+          ")
+          echo "Using Simulator UDID: $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$VAL_ROOT/out/IosSampleApp.app"
+          LAUNCH1=$(xcrun simctl launch "$UDID" com.appshield.iossample)
+          echo "LAUNCH1=$LAUNCH1"
+          sleep 2
+          xcrun simctl terminate "$UDID" com.appshield.iossample || true
+          LAUNCH2=$(xcrun simctl launch "$UDID" com.appshield.iossample)
+          echo "LAUNCH2=$LAUNCH2"
+          xcrun simctl shutdown "$UDID" || true
+          git diff --exit-code tests/fixtures/
+
+  auth-backend-integration:
+    name: Production Auth Backend & Attestation Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Install AppShield & test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run Workstream A & B integration tests
+        run: pytest tests/test_workstream_ab_auth_attestation.py -v
