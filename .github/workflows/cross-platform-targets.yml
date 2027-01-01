@@ -120,15 +120,20 @@ jobs:
                 enabled = $true
                 is_production = $false
                 keystore_path = $pfxPath
+                key_alias = "appshield_dev"
                 keystore_password_env = "APPSHIELD_WIN_SIGN_PW"
+                key_password_env = "APPSHIELD_WIN_SIGN_PW"
               }
             }
           } | ConvertTo-Json -Depth 5
           $signedCfgPath = Join-Path $val "win_signed_ci.json"
           $signedCfg | Set-Content -Path $signedCfgPath -Encoding UTF8
 
-          appshield protect --config $signedCfgPath
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $protOut = appshield protect --config $signedCfgPath 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::appshield protect signed failed: $protOut"
+            exit $LASTEXITCODE
+          }
 
           $signedRep = Get-Content (Join-Path $signedOutDir "windows_verification_report.json") -Raw | ConvertFrom-Json
           if ($signedRep.signing_mode -ne "development_self_signed") { throw "Expected development_self_signed, got $($signedRep.signing_mode)" }
@@ -218,14 +223,18 @@ jobs:
           echo "LAUNCH2=$LAUNCH2"
 
           cp -R tests/fixtures/ios_swift_sample "$VAL_ROOT/ios_uitest_copy"
-          xcodebuild test \
+          if ! xcodebuild test \
             -project "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj" \
             -scheme IosSampleApp \
             -configuration Release \
             -sdk iphonesimulator \
             -destination "id=$UDID" \
             -derivedDataPath "$VAL_ROOT/uitest_derived" \
-            CODE_SIGN_IDENTITY="-"
+            CODE_SIGN_IDENTITY="-" > "$VAL_ROOT/xcode_test.log" 2>&1; then
+            echo "::error::xcodebuild test failed: $(tail -n 40 "$VAL_ROOT/xcode_test.log" | tr '\n' ' ')"
+            tail -n 80 "$VAL_ROOT/xcode_test.log"
+            exit 1
+          fi
 
           xcrun simctl shutdown "$UDID" || true
           git diff --exit-code tests/fixtures/
@@ -295,6 +304,7 @@ jobs:
             sleep 1
           done
           if ! curl -sk --fail https://127.0.0.1:18443/v1/ready | grep -q '"ready": true'; then
+            echo "::error::Docker auth /v1/ready failed: $(docker logs appshield-auth-ci 2>&1 | tail -n 30 | tr '\n' ' ')"
             docker logs appshield-auth-ci || true
             exit 1
           fi
