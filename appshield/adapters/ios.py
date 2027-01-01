@@ -266,14 +266,20 @@ class IosPipelineAdapter(PlatformAdapter):
             scheme = info.schemes[0] if info.schemes else config.project_name
             derived = staging_dir / ".appshield_derived"
             cmd = [xcodebuild]
+            has_explicit_scheme = any(
+                any(p.glob("xcshareddata/xcschemes/*.xcscheme"))
+                for p in info.xcodeproj_dirs
+            )
             if info.workspaces:
-                cmd.extend(["-workspace", str(info.workspaces[0])])
+                cmd.extend(["-workspace", str(info.workspaces[0]), "-scheme", scheme])
             elif info.xcodeproj_dirs:
                 cmd.extend(["-project", str(info.xcodeproj_dirs[0])])
+                if has_explicit_scheme:
+                    cmd.extend(["-scheme", scheme])
+                else:
+                    cmd.extend(["-target", scheme])
             cmd.extend(
                 [
-                    "-scheme",
-                    scheme,
                     "-configuration",
                     "Release",
                     "-sdk",
