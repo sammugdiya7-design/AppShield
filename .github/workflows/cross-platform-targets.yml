@@ -42,6 +42,20 @@ jobs:
           if (Test-Path $val) { Remove-Item -Recurse -Force $val }
           New-Item -ItemType Directory -Path $val | Out-Null
           $fixture = (Resolve-Path "tests/fixtures/windows_dotnet_sample").Path
+          $origOut = Join-Path $val "orig_out"
+          $origState = Join-Path $val "orig_state.txt"
+          dotnet build (Join-Path $fixture "WindowsSampleApp.csproj") -c Release -o $origOut
+          if ($LASTEXITCODE -ne 0) { throw "Original dotnet build failed" }
+          $origExe = Join-Path $origOut "WindowsSampleApp.exe"
+          $origRun1 = & $origExe --state-file $origState
+          if ($LASTEXITCODE -ne 0 -or -not ($origRun1 -match "APPSHIELD_WIN_SAMPLE_OK checksum=42 config=v1 state=FIRST_RUN")) {
+            throw "Original run 1 mismatch: $origRun1"
+          }
+          $origRun2 = & $origExe --state-file $origState
+          if ($LASTEXITCODE -ne 0 -or -not ($origRun2 -match "APPSHIELD_WIN_SAMPLE_OK checksum=42 config=v1 state=RESTART_OK")) {
+            throw "Original run 2 mismatch: $origRun2"
+          }
+
           $outDir = Join-Path $val "out"
           $cfg = @{
             version = "1.0"
@@ -68,11 +82,62 @@ jobs:
           if (-not $rep.source_immutability_verified) { throw "Source immutability not verified" }
 
           $exePath = Join-Path $outDir "windows_release\WindowsSampleApp.exe"
-          $runOut = & $exePath
-          Write-Output $runOut
-          if ($LASTEXITCODE -ne 0) { throw "WindowsSampleApp.exe exited with $LASTEXITCODE" }
-          if (-not ($runOut -match "APPSHIELD_WIN_SAMPLE_OK checksum=42")) {
-            throw "Expected runtime marker missing: $runOut"
+          $protState = Join-Path $val "prot_state.txt"
+          $runOut1 = & $exePath --state-file $protState
+          Write-Output $runOut1
+          if ($LASTEXITCODE -ne 0 -or -not ($runOut1 -match "APPSHIELD_WIN_SAMPLE_OK checksum=42 config=v1 state=FIRST_RUN")) {
+            throw "Protected run 1 mismatch: $runOut1"
+          }
+          $runOut2 = & $exePath --state-file $protState
+          Write-Output $runOut2
+          if ($LASTEXITCODE -ne 0 -or -not ($runOut2 -match "APPSHIELD_WIN_SAMPLE_OK checksum=42 config=v1 state=RESTART_OK")) {
+            throw "Protected run 2 mismatch: $runOut2"
+          }
+
+          # Disposable self-signed dev Authenticode signing test
+          $env:APPSHIELD_WIN_SIGN_PW = "DevTestPass123!"
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=AppShieldDevTest" -CertStoreLocation Cert:\CurrentUser\My
+          $pfxPath = Join-Path $val "dev_test.pfx"
+          $secPw = ConvertTo-SecureString -String $env:APPSHIELD_WIN_SIGN_PW -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password $secPw | Out-Null
+          Remove-Item -Path "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force
+
+          $signedOutDir = Join-Path $val "out_signed"
+          $signedCfg = @{
+            version = "1.0"
+            project_name = "WinSampleSignedCI"
+            platform = "windows"
+            input = @{
+              project_dir = $fixture
+              verify_source_immutability = $true
+            }
+            output = @{
+              dir = $signedOutDir
+              overwrite_existing = $true
+            }
+            android = @{
+              signing = @{
+                enabled = $true
+                is_production = $false
+                keystore_path = $pfxPath
+                keystore_password_env = "APPSHIELD_WIN_SIGN_PW"
+              }
+            }
+          } | ConvertTo-Json -Depth 5
+          $signedCfgPath = Join-Path $val "win_signed_ci.json"
+          $signedCfg | Set-Content -Path $signedCfgPath -Encoding UTF8
+
+          appshield protect --config $signedCfgPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $signedRep = Get-Content (Join-Path $signedOutDir "windows_verification_report.json") -Raw | ConvertFrom-Json
+          if ($signedRep.signing_mode -ne "development_self_signed") { throw "Expected development_self_signed, got $($signedRep.signing_mode)" }
+          if (-not ($signedRep.artifacts | Where-Object { $_.authenticode.signed })) { throw "Expected at least one Authenticode-signed artifact" }
+
+          $signedExe = Join-Path $signedOutDir "windows_release\WindowsSampleApp.exe"
+          $signedRun = & $signedExe --state-file (Join-Path $val "signed_state.txt")
+          if ($LASTEXITCODE -ne 0 -or -not ($signedRun -match "APPSHIELD_WIN_SAMPLE_OK checksum=42 config=v1 state=FIRST_RUN")) {
+            throw "Signed protected run mismatch: $signedRun"
           }
           git diff --exit-code tests/fixtures/
 
@@ -125,6 +190,8 @@ jobs:
           assert rep["physical_device_verified"] is False
           assert rep["source_immutability_verified"] is True
           assert rep["macho_metadata"] is not None
+          assert "SampleConfig.json" in rep.get("resource_bundle_files", []), rep
+          assert rep.get("transformations_applied"), rep
           print("IOS_REPORT_OK:", rep["macho_metadata"])
           PY
 
@@ -149,6 +216,19 @@ jobs:
           xcrun simctl terminate "$UDID" com.appshield.iossample || true
           LAUNCH2=$(xcrun simctl launch "$UDID" com.appshield.iossample)
           echo "LAUNCH2=$LAUNCH2"
+
+          cp -R tests/fixtures/ios_swift_sample "$VAL_ROOT/ios_uitest_copy"
+          xcodebuild test \
+            -project "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj" \
+            -scheme IosSampleApp \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath "$VAL_ROOT/uitest_derived" \
+            CODE_SIGN_IDENTITY= \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
           xcrun simctl shutdown "$UDID" || true
           git diff --exit-code tests/fixtures/
 
@@ -179,3 +259,137 @@ jobs:
 
       - name: Run Workstream A & B integration tests
         run: pytest tests/test_workstream_ab_auth_attestation.py -v
+
+      - name: Containerized Docker Auth Backend & JVM Client Integration
+        run: |
+          WORK="/tmp/appshield_docker_auth"
+          rm -rf "$WORK" && mkdir -p "$WORK/data" "$WORK/keys"
+          python - <<'PY'
+          from pathlib import Path
+          from appshield.licensing import generate_ecdsa_keypair
+          keys = Path("/tmp/appshield_docker_auth/keys")
+          generate_ecdsa_keypair(keys / "priv.pem", keys / "pub.pem")
+          PY
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -keyout "$WORK/keys/tls_key.pem" -out "$WORK/keys/tls_cert.pem" \
+            -days 2 -nodes -subj "/CN=127.0.0.1" \
+            -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
+
+          docker build -f deploy/Dockerfile -t appshield-auth:ci .
+          docker run -d --name appshield-auth-ci -p 18443:8443 \
+            -v "$WORK/data:/var/lib/appshield" \
+            -v "$WORK/keys:/keys:ro" \
+            -e APPSHIELD_AUTH_MODE=production \
+            -e APPSHIELD_AUTH_HOST=0.0.0.0 \
+            -e APPSHIELD_AUTH_PORT=8443 \
+            -e APPSHIELD_AUTH_DB_PATH=/var/lib/appshield/auth.db \
+            -e APPSHIELD_AUTH_PRIVATE_KEY_PATH=/keys/priv.pem \
+            -e APPSHIELD_AUTH_PUBLIC_KEY_PATH=/keys/pub.pem \
+            -e APPSHIELD_AUTH_TLS_CERT_PATH=/keys/tls_cert.pem \
+            -e APPSHIELD_AUTH_TLS_KEY_PATH=/keys/tls_key.pem \
+            -e APPSHIELD_AUTH_ADMIN_TOKEN=ci-docker-admin-token-1234567890 \
+            appshield-auth:ci
+
+          for i in $(seq 1 20); do
+            if curl -sk --fail https://127.0.0.1:18443/v1/health | grep -q '"status": "ok"'; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sk --fail https://127.0.0.1:18443/v1/ready | grep -q '"ready": true'
+
+          python - <<'PY'
+          import json, ssl, urllib.request
+          from datetime import datetime, timedelta, timezone
+          ctx = ssl.create_default_context(cafile="/tmp/appshield_docker_auth/keys/tls_cert.pem")
+          exp = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+          req = urllib.request.Request(
+              "https://127.0.0.1:18443/v1/entitlements/register",
+              data=json.dumps({
+                  "license_id": "lic-docker-01",
+                  "package_name": "com.appshield.docker",
+                  "expected_cert_sha256": "c" * 64,
+                  "features": ["pro"],
+                  "expires_at_utc": exp,
+              }).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": "Bearer ci-docker-admin-token-1234567890",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req, context=ctx, timeout=10) as r:
+              assert r.status == 200
+          PY
+
+          # Restart container to verify SQLite persistence across restarts
+          docker restart appshield-auth-ci
+          for i in $(seq 1 20); do
+            if curl -sk --fail https://127.0.0.1:18443/v1/health | grep -q '"status": "ok"'; then
+              break
+            fi
+            sleep 1
+          done
+
+          # Real JVM client challenge + authorize against containerized TLS backend
+          cat > "$WORK/JvmAuthClientCheck.java" <<'JAVA'
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpRequest;
+          import java.net.http.HttpResponse;
+          import java.nio.file.Files;
+          import java.nio.file.Paths;
+          import java.security.KeyStore;
+          import java.security.cert.CertificateFactory;
+          import java.security.cert.X509Certificate;
+          import javax.net.ssl.SSLContext;
+          import javax.net.ssl.TrustManagerFactory;
+          import java.io.ByteArrayInputStream;
+
+          public class JvmAuthClientCheck {
+              public static void main(String[] args) throws Exception {
+                  byte[] certBytes = Files.readAllBytes(Paths.get(args[0]));
+                  X509Certificate cert = (X509Certificate) CertificateFactory.getInstance("X.509")
+                      .generateCertificate(new ByteArrayInputStream(certBytes));
+                  KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
+                  ks.load(null, null);
+                  ks.setCertificateEntry("ci-ca", cert);
+                  TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                  tmf.init(ks);
+                  SSLContext ssl = SSLContext.getInstance("TLS");
+                  ssl.init(null, tmf.getTrustManagers(), null);
+
+                  HttpClient client = HttpClient.newBuilder().sslContext(ssl).build();
+                  HttpResponse<String> chResp = client.send(
+                      HttpRequest.newBuilder(URI.create("https://127.0.0.1:18443/v1/challenge"))
+                          .header("Content-Type", "application/json")
+                          .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                          .build(),
+                      HttpResponse.BodyHandlers.ofString()
+                  );
+                  if (chResp.statusCode() != 200) throw new RuntimeException("Challenge failed: " + chResp.body());
+                  String body = chResp.body();
+                  int idx = body.indexOf("\"nonce\": \"") + 10;
+                  String nonce = body.substring(idx, body.indexOf("\"", idx));
+
+                  String authJson = String.format(
+                      "{\"nonce\":\"%s\",\"license_id\":\"lic-docker-01\",\"package_name\":\"com.appshield.docker\",\"signing_cert_sha256\":\"%s\"}",
+                      nonce, "c".repeat(64)
+                  );
+                  HttpResponse<String> authResp = client.send(
+                      HttpRequest.newBuilder(URI.create("https://127.0.0.1:18443/v1/authorize"))
+                          .header("Content-Type", "application/json")
+                          .POST(HttpRequest.BodyPublishers.ofString(authJson))
+                          .build(),
+                      HttpResponse.BodyHandlers.ofString()
+                  );
+                  if (authResp.statusCode() != 200 || !authResp.body().contains("AUTHORIZED")) {
+                      throw new RuntimeException("Authorize failed: " + authResp.statusCode() + " " + authResp.body());
+                  }
+                  System.out.println("JVM_AUTH_CLIENT_OK");
+              }
+          }
+          JAVA
+          javac "$WORK/JvmAuthClientCheck.java"
+          java -cp "$WORK" JvmAuthClientCheck "$WORK/keys/tls_cert.pem"
+          docker rm -f appshield-auth-ci || true

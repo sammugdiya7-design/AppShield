@@ -28,7 +28,7 @@ from appshield.adapters.base import (
     ProjectInspection,
     ProtectionResult,
 )
-from appshield.config import AppShieldConfig
+from appshield.config import AppShieldConfig, OverwriteError
 from appshield.gradle import build_safe_env
 from appshield.macho_inspector import (
     inspect_codesign_and_entitlements,
@@ -233,6 +233,15 @@ class IosPipelineAdapter(PlatformAdapter):
                 error_message="; ".join(inspection.errors),
             )
 
+        variant = (config.android.build_variant or "release").strip()
+        if variant.lower() == "debug":
+            return ProtectionResult(
+                success=False,
+                protected_artifact_path=None,
+                logs=["Rejected Debug build configuration for iOS release protection."],
+                error_message="Debug configuration is not permitted; use Release.",
+            )
+
         if sys.platform != "darwin":
             return ProtectionResult(
                 success=False,
@@ -251,6 +260,14 @@ class IosPipelineAdapter(PlatformAdapter):
             )
 
         output_dir = config.output.dir.resolve()
+        report_path = output_dir / "ios_verification_report.json"
+        if not config.output.overwrite_existing and (
+            report_path.exists() or any(output_dir.glob("*.app"))
+        ):
+            raise OverwriteError(
+                f"Destination iOS output already exists under '{output_dir}'. "
+                "Set output.overwrite_existing=true to replace it."
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
 
         with SandboxManager(
@@ -345,6 +362,11 @@ class IosPipelineAdapter(PlatformAdapter):
             macho_meta = inspect_macho_file(exe_cand) if exe_cand.is_file() else None
             codesign_info = inspect_codesign_and_entitlements(dest_app)
             dsyms = sorted(derived.rglob("*.dSYM"))
+            resource_files = sorted(
+                p.name
+                for p in dest_app.iterdir()
+                if p.is_file() and p.suffix.lower() in {".json", ".plist", ".strings"}
+            )
 
             if config.input.verify_source_immutability:
                 sandbox.verify_source_integrity()
@@ -360,9 +382,19 @@ class IosPipelineAdapter(PlatformAdapter):
                 "macho_metadata": macho_meta.to_dict() if macho_meta else None,
                 "codesign": codesign_info,
                 "dsym_count": len(dsyms),
+                "resource_bundle_files": resource_files,
+                "transformations_applied": [
+                    "xcconfig_release_hardening",
+                    "strip_installed_product",
+                    "dwarf_with_dsym",
+                ],
+                "unimplemented_original_requirements": [
+                    "Apple Distribution / ad-hoc provisioning signing (Simulator unsigned build only)",
+                    "Physical iOS device execution (Simulator only)",
+                    "Swift symbol obfuscation / Mach-O binary rewriting (build-configuration hardening only)",
+                ],
                 "source_immutability_verified": config.input.verify_source_immutability,
             }
-            report_path = output_dir / "ios_verification_report.json"
             report_path.write_text(
                 json.dumps(report_payload, indent=2), encoding="utf-8"
             )

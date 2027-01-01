@@ -7,7 +7,18 @@ Allowed statuses:
 - `EXTERNALLY BLOCKED`
 - `NOT IMPLEMENTED`
 
-| ID | Requirement | Implementation Location | Test Location | Runtime Evidence | Remaining Dependency | Status |
+## Summary Counts (31 Total Requirements)
+
+- `IMPLEMENTED AND VERIFIED`: **24** (`FR-001`–`FR-021`, `FR-023`, `FR-025`, `FR-029`)
+- `IMPLEMENTED WITH LIMITED VALIDATION`: **2** (`FR-024`, `FR-027`)
+- `PARTIALLY IMPLEMENTED`: **5** (`FR-022`, `FR-026`, `FR-028`, `FR-030`, `FR-031`)
+- `EXTERNALLY BLOCKED`: **0**
+- `NOT IMPLEMENTED`: **0**
+- **Total**: `24 + 2 + 5 + 0 + 0 = 31`
+
+## Requirement-by-Requirement Matrix
+
+| ID | Requirement | Implementation Location | Test Location | Runtime Evidence | Remaining Dependency / Gap | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | **FR-001** | Android Project Layout Inspection | `appshield/adapters/android.py`, `appshield/framework_discovery.py` | `tests/test_android_adapter.py` | Verified across Java, Kotlin, JNI, Flutter, RN fixtures | None | **IMPLEMENTED AND VERIFIED** |
 | **FR-002** | Ephemeral Workspace Staging | `appshield/sandbox.py` | `tests/test_sandbox.py` | Verified in all `protect` runs | None | **IMPLEMENTED AND VERIFIED** |
@@ -38,5 +49,5 @@ Allowed statuses:
 | **FR-027** | Runtime Signature & License Pinning | `appshield/licensing.py` | `tests/test_system_e_licensing_and_authenticity.py` | Verified on `x86_64` emulator | Client-only bypass (`FND-SYS-E-01`) mitigated only with FR-028 server auth | **IMPLEMENTED WITH LIMITED VALIDATION** |
 | **FR-028** | Server-Side Attestation & Authorization | `appshield/server_auth.py`, `appshield/auth_store.py`, `appshield/auth_server_app.py`, `appshield/play_integrity.py`, `appshield/key_attestation.py` | `tests/test_v030_production_readiness.py`, `tests/test_workstream_ab_auth_attestation.py` | Local HTTP/TLS backend, SQLite persistence, restart, and RS256 JWT tested | Live Google Play Integrity API & hosted cloud infrastructure require external credentials/deployment | **PARTIALLY IMPLEMENTED** |
 | **FR-029** | Automated Attack Laboratory CLI | `appshield/attack_lab.py` | `tests/test_system_f_attack_lab.py` | Verified against protected fixtures | None | **IMPLEMENTED AND VERIFIED** |
-| **FR-030** | iOS Toolchain Adapter | `appshield/adapters/ios.py`, `appshield/macho_inspector.py` | `tests/test_windows_ios_targets.py` | Validated on `macos-latest` (`xcodebuild` + iOS Simulator) | Physical iOS device & Apple Distribution signing require Apple Developer credentials | **IMPLEMENTED WITH LIMITED VALIDATION** |
-| **FR-031** | Windows Toolchain Adapter | `appshield/adapters/windows.py`, `appshield/pe_inspector.py` | `tests/test_windows_ios_targets.py` | Validated on `windows-latest` (`.NET 8` build + PE inspection + execution) | Bundled IL obfuscator & production Authenticode cert require external tooling/cert | **IMPLEMENTED WITH LIMITED VALIDATION** |
+| **FR-030** | iOS Toolchain Adapter | `appshield/adapters/ios.py`, `appshield/macho_inspector.py` | `tests/test_windows_ios_targets.py` | Discovery, `xcodebuild` Release (`STRIP_INSTALLED_PRODUCT=YES`, `dSYM`), Mach-O inspection, and iOS Simulator launch/functional test verified on `macos-latest` | Physical iOS device execution, Apple Distribution signing, and Swift symbol obfuscation remain unimplemented/externally blocked | **PARTIALLY IMPLEMENTED** |
+| **FR-031** | Windows Toolchain Adapter | `appshield/adapters/windows.py`, `appshield/pe_inspector.py` | `tests/test_windows_ios_targets.py` | Discovery, `dotnet build -c Release`, PE/CLR inspection, Authenticode verification, and functional execution verified on `windows-latest` | Bundled IL obfuscation (Obfuscar), native PE symbol stripping, and trusted production Authenticode certificate remain unimplemented/external | **PARTIALLY IMPLEMENTED** |

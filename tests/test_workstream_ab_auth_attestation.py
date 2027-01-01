@@ -315,3 +315,259 @@ public final class GenRsaPem {
 
     with pytest.raises(PlayIntegrityError):
         ServiceAccountTokenProvider.from_json_file(tmp_path / "missing.json")
+
+
+def _generate_self_signed_tls_and_ca(
+    tmp_path: Path, *, cn: str = "127.0.0.1"
+) -> tuple[Path, Path]:
+    """Generate a disposable self-signed EC cert+key PEM pair using JDK keytool."""
+    import shutil
+
+    java_bin, helper_dir = _ensure_crypto_helper_dir()
+    keytool_bin = shutil.which("keytool") or str(
+        Path(java_bin).with_name(
+            "keytool.exe" if Path(java_bin).suffix == ".exe" else "keytool"
+        )
+    )
+    p12 = tmp_path / "tls.p12"
+    cert_pem = tmp_path / "tls_cert.pem"
+    key_pem = tmp_path / "tls_key.pem"
+    subprocess.run(
+        [
+            keytool_bin,
+            "-genkeypair",
+            "-alias",
+            "tls",
+            "-keyalg",
+            "EC",
+            "-groupname",
+            "secp256r1",
+            "-dname",
+            f"CN={cn}",
+            "-ext",
+            "SAN=ip:127.0.0.1,dns:localhost",
+            "-validity",
+            "2",
+            "-keystore",
+            str(p12),
+            "-storetype",
+            "PKCS12",
+            "-storepass",
+            "changeit",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [
+            keytool_bin,
+            "-exportcert",
+            "-rfc",
+            "-alias",
+            "tls",
+            "-keystore",
+            str(p12),
+            "-storepass",
+            "changeit",
+            "-file",
+            str(cert_pem),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    dump_java = helper_dir / "DumpP12Key.java"
+    dump_cls = helper_dir / "DumpP12Key.class"
+    if not dump_cls.is_file():
+        dump_java.write_text(
+            """
+import java.io.FileInputStream;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.util.Base64;
+public final class DumpP12Key {
+    public static void main(String[] args) throws Exception {
+        KeyStore ks = KeyStore.getInstance("PKCS12");
+        try (FileInputStream fis = new FileInputStream(args[0])) {
+            ks.load(fis, args[1].toCharArray());
+        }
+        PrivateKey pk = (PrivateKey) ks.getKey(args[2], args[1].toCharArray());
+        System.out.println("-----BEGIN PRIVATE KEY-----");
+        System.out.println(Base64.getEncoder().encodeToString(pk.getEncoded()));
+        System.out.println("-----END PRIVATE KEY-----");
+    }
+}
+""",
+            encoding="utf-8",
+        )
+        javac_bin = str(
+            Path(java_bin).with_name(
+                "javac.exe" if Path(java_bin).suffix == ".exe" else "javac"
+            )
+        )
+        subprocess.run([javac_bin, str(dump_java)], check=True)
+    kproc = subprocess.run(
+        [java_bin, "-cp", str(helper_dir), "DumpP12Key", str(p12), "changeit", "tls"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    key_pem.write_text(kproc.stdout, encoding="utf-8")
+    return cert_pem, key_pem
+
+
+def test_production_auth_backend_tls_renew_attest_and_backup_restore(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    priv = tmp_path / "srv_priv.pem"
+    pub = tmp_path / "srv_pub.pem"
+    generate_ecdsa_keypair(priv, pub)
+    cert_pem, key_pem = _generate_self_signed_tls_and_ca(tmp_path)
+    db_path = tmp_path / "tls_auth.db"
+    backup_path = tmp_path / "tls_auth_backup.db"
+    admin_tok = "tls-admin-token-9876543210abcdef"
+
+    cfg = AuthServerConfig(
+        mode="production",
+        host="127.0.0.1",
+        port=0,
+        db_path=db_path,
+        private_key_path=priv,
+        public_key_path=pub,
+        admin_token=admin_tok,
+        tls_cert_path=cert_pem,
+        tls_key_path=key_pem,
+        attestation_root_pem_path=cert_pem,
+    )
+    backend = ProductionAuthBackend(cfg)
+    host, port = backend.start()
+    base = f"https://{host}:{port}"
+    ssl_ctx = ssl.create_default_context(cafile=str(cert_pem))
+    try:
+        hs, hbody = _http_call(f"{base}/v1/health", ssl_context=ssl_ctx)
+        assert hs == 200 and hbody["status"] == "ok" and hbody["tls_enabled"] is True
+        rs, rbody = _http_call(f"{base}/v1/ready", ssl_context=ssl_ctx)
+        assert rs == 200 and rbody["ready"] is True
+
+        cert_sha = "b" * 64
+        exp_iso = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        c_up, up_body = _http_call(
+            f"{base}/v1/entitlements/register",
+            method="POST",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            payload={
+                "license_id": "lic-tls-01",
+                "package_name": "com.appshield.tls",
+                "expected_cert_sha256": cert_sha,
+                "features": ["pro"],
+                "expires_at_utc": exp_iso,
+            },
+            ssl_context=ssl_ctx,
+        )
+        assert c_up == 200 and up_body["status"] == "registered"
+
+        new_exp_iso = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        c_ren, ren_body = _http_call(
+            f"{base}/v1/entitlements/renew",
+            method="POST",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            payload={
+                "license_id": "lic-tls-01",
+                "new_expires_at_utc": new_exp_iso,
+            },
+            ssl_context=ssl_ctx,
+        )
+        assert c_ren == 200 and ren_body["renewed"] is True
+
+        c_att, att_body = _http_call(
+            f"{base}/v1/attest-key",
+            method="POST",
+            payload={
+                "cert_chain_pem": [cert_pem.read_text(encoding="utf-8")],
+                "challenge_b64": base64.b64encode(b"test-ch").decode("ascii"),
+            },
+            ssl_context=ssl_ctx,
+        )
+        assert c_att == 403
+        assert att_body["reason_code"] == "ATTESTATION_EXTENSION_MISSING"
+
+        # Online SQLite backup while server is running
+        with (
+            sqlite3.connect(str(db_path)) as src,
+            sqlite3.connect(str(backup_path)) as dst,
+        ):
+            src.backup(dst)
+    finally:
+        backend.stop()
+
+    # Restore from backup into fresh DB path and restart
+    restored_db = tmp_path / "restored.db"
+    restored_db.write_bytes(backup_path.read_bytes())
+    cfg_restored = AuthServerConfig(
+        mode="production",
+        host="127.0.0.1",
+        port=0,
+        db_path=restored_db,
+        private_key_path=priv,
+        public_key_path=pub,
+        admin_token=admin_tok,
+        tls_cert_path=cert_pem,
+        tls_key_path=key_pem,
+        attestation_root_pem_path=cert_pem,
+    )
+    backend2 = ProductionAuthBackend(cfg_restored)
+    host2, port2 = backend2.start()
+    base2 = f"https://{host2}:{port2}"
+    try:
+        c1, ch = _http_call(
+            f"{base2}/v1/challenge", method="POST", payload={}, ssl_context=ssl_ctx
+        )
+        assert c1 == 200
+        c2, env = _http_call(
+            f"{base2}/v1/authorize",
+            method="POST",
+            payload={
+                "nonce": ch["nonce"],
+                "license_id": "lic-tls-01",
+                "package_name": "com.appshield.tls",
+                "signing_cert_sha256": cert_sha,
+            },
+            ssl_context=ssl_ctx,
+        )
+        assert c2 == 200
+        st, _, _ = verify_server_authorization_response(
+            json.dumps(env),
+            server_public_key_b64=pub.read_text(encoding="utf-8"),
+            expected_nonce=str(ch["nonce"]),
+            expected_package_name="com.appshield.tls",
+        )
+        assert st == "AUTHORIZED"
+    finally:
+        backend2.stop()
+
+
+def test_key_attestation_revocation_and_missing_root(tmp_path: Path) -> None:
+    cert_pem, _ = _generate_self_signed_tls_and_ca(tmp_path, cn="AppShieldAttestTest")
+    pem_text = cert_pem.read_text(encoding="utf-8")
+
+    missing_root = verify_android_key_attestation(
+        cert_chain_pem=[pem_text],
+        trusted_root_pem="",
+        expected_challenge=b"abc",
+    )
+    assert missing_root.verified is False
+    assert missing_root.reason_code == "ATTESTATION_TRUSTED_ROOT_MISSING"
+    assert missing_root.trust_mode == "LOCAL_KEYINFO_ONLY"
+
+    # PKIX revocation enabled without CRL/OCSP must fail closed
+    rev_strict = verify_android_key_attestation(
+        cert_chain_pem=[pem_text],
+        trusted_root_pem=pem_text,
+        expected_challenge=b"abc",
+        check_revocation=True,
+    )
+    assert rev_strict.verified is False
+    assert rev_strict.reason_code == "ATTESTATION_CHAIN_INVALID"

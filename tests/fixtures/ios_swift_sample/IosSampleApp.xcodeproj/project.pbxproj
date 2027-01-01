@@ -6,26 +6,52 @@
 	objectVersion = 56;
 	objects = {
 		A1000001 = {isa = PBXBuildFile; fileRef = A2000001; };
+		A1000002 = {isa = PBXBuildFile; fileRef = A2000003; };
+		B1000001 = {isa = PBXBuildFile; fileRef = B2000001; };
 		A2000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IosSampleAppApp.swift; sourceTree = "<group>"; };
 		A2000002 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IosSampleApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A2000003 = {isa = PBXFileReference; lastKnownFileType = text.json; path = SampleConfig.json; sourceTree = "<group>"; };
+		B2000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IosSampleAppUITests.swift; sourceTree = "<group>"; };
+		B2000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = IosSampleAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A3000001 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		A3000002 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A3000002 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A1000002, ); runOnlyForDeploymentPostprocessing = 0; };
 		A3000003 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A1000001, ); runOnlyForDeploymentPostprocessing = 0; };
+		B3000001 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B3000002 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B3000003 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B1000001, ); runOnlyForDeploymentPostprocessing = 0; };
+		B8000001 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A5000002;
+			proxyType = 1;
+			remoteGlobalIDString = A5000001;
+			remoteInfo = IosSampleApp;
+		};
+		B9000001 = {
+			isa = PBXTargetDependency;
+			target = A5000001;
+			targetProxy = B8000001;
+		};
 		A4000001 = {
 			isa = PBXGroup;
-			children = (A2000001, );
+			children = (A2000001, A2000003, );
 			path = IosSampleApp;
+			sourceTree = "<group>";
+		};
+		B4000001 = {
+			isa = PBXGroup;
+			children = (B2000001, );
+			path = IosSampleAppUITests;
 			sourceTree = "<group>";
 		};
 		A4000002 = {
 			isa = PBXGroup;
-			children = (A2000002, );
+			children = (A2000002, B2000002, );
 			name = Products;
 			sourceTree = "<group>";
 		};
 		A4000003 = {
 			isa = PBXGroup;
-			children = (A4000001, A4000002, );
+			children = (A4000001, B4000001, A4000002, );
 			sourceTree = "<group>";
 		};
 		A5000001 = {
@@ -39,12 +65,28 @@
 			productReference = A2000002;
 			productType = "com.apple.product-type.application";
 		};
+		B5000001 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B6000002;
+			buildPhases = (B3000003, B3000001, B3000002, );
+			buildRules = ();
+			dependencies = (B9000001, );
+			name = IosSampleAppUITests;
+			productName = IosSampleAppUITests;
+			productReference = B2000002;
+			productType = "com.apple.product-type.ui-testing";
+		};
 		A5000002 = {
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1500;
 				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					B5000001 = {
+						TestTargetID = A5000001;
+					};
+				};
 			};
 			buildConfigurationList = A6000001;
 			compatibilityVersion = "Xcode 14.0";
@@ -55,7 +97,7 @@
 			productRefGroup = A4000002;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (A5000001, );
+			targets = (A5000001, B5000001, );
 		};
 		A6000001 = {
 			isa = XCConfigurationList;
@@ -66,6 +108,12 @@
 		A6000002 = {
 			isa = XCConfigurationList;
 			buildConfigurations = (A7000003, A7000004, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B6000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B7000003, B7000004, );
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
@@ -110,6 +158,30 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		B7000003 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.appshield.iossample.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = IosSampleApp;
+			};
+			name = Debug;
+		};
+		B7000004 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.appshield.iossample.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = IosSampleApp;
 			};
 			name = Release;
 		};

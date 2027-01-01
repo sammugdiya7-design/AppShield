@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-AppShield is a local-first, offline-by-default CLI for hardening and verifying Android release APKs and Android App Bundles (`.aab`). It stages your Gradle project into a temporary workspace directory (filesystem copy isolation with SHA-256 source-immutability verification, not an OS-level kernel security sandbox), leaves the original source tree untouched, applies layered build-time protections, and verifies the compiled binary against objective checks before exporting an artifact.
+AppShield is a local-first, offline-by-default CLI for hardening and verifying Android release APKs and Android App Bundles (`.aab`), with platform adapters for Windows (`.NET` / PE) and iOS (Xcode / Swift Simulator) release builds. It stages your project into a temporary workspace directory (filesystem copy isolation with SHA-256 source-immutability verification, not an OS-level kernel security sandbox), leaves the original source tree untouched, applies layered build-time protections, and verifies the compiled binary against objective checks before exporting an artifact.
 
 It is built for Android developers and security engineers who want verifiable R8, string, asset, native, and licensing protections without cloud build plugins or automatic telemetry.
 
@@ -18,6 +18,7 @@ It is built for Android developers and security engineers who want verifiable R8
 - **ELF, 16 KB, and integrity checks**: Inspects ELF32/ELF64 headers, `PT_LOAD` and `PT_GNU_RELRO` 16 KB alignment, APK ZIP alignment, and per-ABI native SHA-256 manifests.
 - **Runtime checks, key lifecycle, and ECDSA licensing**: Stages non-destructive debugger, instrumentation, and native-library checks alongside offline ECDSA P-256 license verification (`appshield license inspect`), key lifecycle management (`appshield keys`), a challenge-response authorization service (`appshield/server_auth.py`), and a server-side Google Play Integrity policy interface (`appshield/play_integrity.py`).
 - **Framework-aware Android host support**: Detects Flutter (`3.44.6` verified) and React Native (`0.89.1` verified) projects in `appshield doctor --project-dir` and `appshield protect`, protects the Android host wrapper (R8, signing, alignment, ELF/JNI checks) while preserving plugins, `flutter_assets/`, `node_modules/`, lockfiles, and autolinking, and reports framework scope boundaries explicitly (Dart AOT and JS/Hermes bundles remain out of scope).
+- **Windows and iOS adapters (`FR-031`, `FR-030`)**: Supports `platform: "windows"` (`.sln`/`.csproj` `.NET` Release build, PE32/PE32+/CLR inspection, optional dev Authenticode signing via `signtool.exe`, `windows_verification_report.json`) and `platform: "ios"` (`macOS` `Xcode` Release `iphonesimulator` build, `AppShieldHardening.xcconfig`, Mach-O/codesign/dSYM inspection, `ios_verification_report.json`).
 - **Protection profiles and portable verification**: Supports `--profile standard|enhanced|maximum` and exports SHA-256-bound `.evidence.json` bundles (with optional ECDSA P-256 signatures via `--evidence-public-key`) for standalone `appshield verify` runs.
 
 ## Installation
@@ -154,7 +155,13 @@ In default mode, an unsigned `.evidence.json` sidecar binds only SHA-256 integri
 - **Framework scope**: AppShield detects Flutter (`pubspec.yaml` + Flutter Gradle integration) and React Native (`package.json` + React Native Gradle integration) projects via `appshield doctor --project-dir` and `appshield protect`, protecting the Android host wrapper (R8, signing, alignment, ELF/JNI checks) while preserving Dart assets, Flutter plugins, `package.json`/lockfiles, and autolinking. End-to-end APK, AAB, `bundletool`, and API 34 `x86_64` emulator runtime validation is verified for Flutter `3.44.6` and React Native `0.89.1`. Dart AOT (`libapp.so`) and JavaScript/Hermes (`index.android.bundle`) application logic remain outside Java/Kotlin R8 and String Vault scope. See [docs/FRAMEWORK_COMPATIBILITY.md](docs/FRAMEWORK_COMPATIBILITY.md).
 - **Migrating from v0.1.0**: Existing APK `appshield.yaml` configs work unchanged (`artifact_format: apk` is the default). To produce a protected `.aab`, pass `--format aab` (or set `android.artifact_format: aab` and `android.gradle_task: bundleRelease`).
 - **Module exclusions**: `exclude_modules` and `exclude_packages` keep third-party and excluded modules out of transform scope.
-- **Unsupported**: `debug` builds, standalone precompiled APKs without Gradle source context, and iOS (`FR-030`) / Windows (`FR-031`) application protection targets (deferred; running the AppShield CLI on Windows hosts is supported for protecting Android projects, not Windows PE/.NET targets).
+- **Unsupported**: `debug` builds, standalone precompiled APKs without Gradle source context, Windows IL obfuscation (Obfuscar), Apple Distribution signing / physical iOS device execution (Simulator unsigned builds only), and Swift symbol obfuscation.
+
+## Windows, iOS, and Authorization Backend
+
+- **Windows (`.NET` / PE)**: Requires `.NET 8+ SDK` (and Windows SDK `signtool.exe` for optional Authenticode signing). Set `platform: "windows"` in `appshield.yaml` and run `appshield protect -c appshield.yaml` to produce `windows_release/` and `windows_verification_report.json`.
+- **iOS (`Xcode` / Swift Simulator)**: Requires `macOS` with `Xcode`, `xcrun`, `codesign`, and `dsymutil`. Set `platform: "ios"` in `appshield.yaml` and run `appshield protect -c appshield.yaml` to produce the Simulator `.app` bundle and `ios_verification_report.json`.
+- **Authorization backend (`deploy/Dockerfile`)**: Run `python -m appshield.auth_server_app` (or the container in `deploy/Dockerfile`) with `APPSHIELD_AUTH_MODE=production`, SQLite persistence (`APPSHIELD_AUTH_DB_PATH`), TLS certificates (`APPSHIELD_AUTH_TLS_CERT_PATH` / `APPSHIELD_AUTH_TLS_KEY_PATH`), ECDSA P-256 signing keys, and `APPSHIELD_AUTH_ADMIN_TOKEN`. See [docs/PRODUCTION_DEPLOYMENT.md](docs/PRODUCTION_DEPLOYMENT.md).
 
 ## Limitations
 
@@ -162,8 +169,8 @@ Client-side protections running on user-controlled devices raise the reverse-eng
 
 - **Public-key replacement (`FND-SYS-E-01`, high)**: In client-only offline builds, an attacker can unpack the APK, replace the embedded ECDSA public key and expected signing certificate, re-sign the APK, and forge a matching license. Closing this requires deploying an external trusted authorization server and platform attestation.
 - **Client-side key shares (`FND-SYS-D-01`, medium)**: XOR-split HMAC and asset-vault shares embedded in DEX bytecode are obfuscated consistency checks, not hardware secrets.
-- **Server authorization & Play Integrity**: `appshield/server_auth.py` is a locally testable reference service, not a hosted production backend; hosted production authorization and live Google Play Integrity API verification remain unvalidated without external Play Console + Google Cloud credentials.
-- **Unverified environments & deferred key hardware**: Physical ARM64 hardware runtime (genuine 16 KB `x86_64` API 35 emulator runtime and modern AGP `8.7.3` alignment are verified, while legacy AGP `8.2.2` requires toolchain upgrade for 16 KB packaging), live Frida instrumentation resistance, numeric constant obfuscation, and hardware-backed key management (`FR-022`) remain deferred.
+- **Server authorization & Play Integrity**: `appshield/auth_server_app.py` provides a production-structured SQLite/TLS authorization backend and `appshield/play_integrity.py` implements Google Play Integrity token decoding, but hosted production deployment and live Google Play Integrity / Google Hardware Key Attestation verification remain unvalidated without external Play Console, Google Cloud, and physical hardware credentials.
+- **Unverified environments & deferred capabilities**: Physical ARM64 / StrongBox hardware runtime (genuine 16 KB `x86_64` API 35 emulator runtime and modern AGP `8.7.3` alignment are verified, while legacy AGP `8.2.2` requires toolchain upgrade for 16 KB packaging), live Frida instrumentation resistance, numeric constant obfuscation, Windows IL obfuscation, and physical iOS distribution remain unverified or deferred.
 
 ## Documentation
 

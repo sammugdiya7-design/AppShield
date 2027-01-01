@@ -87,9 +87,10 @@ def test_pe_inspector_parses_pe32_plus_and_rejects_invalid(tmp_path: Path) -> No
 def test_windows_adapter_discovery_validation_and_staging(tmp_path: Path) -> None:
     fixture = Path("tests/fixtures/windows_dotnet_sample").resolve()
     info = discover_windows_project(fixture)
-    assert len(info.csproj_files) == 1
+    assert len(info.csproj_files) == 2
     assert "net8.0" in info.target_frameworks
     assert "WindowsSampleApp" in info.assembly_names
+    assert "WindowsSampleLib" in info.assembly_names
 
     adapter = WindowsPipelineAdapter()
     assert adapter.platform_name == "windows"

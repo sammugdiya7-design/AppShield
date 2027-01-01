@@ -1,21 +1,22 @@
 """
 AppShield FR-031 — Windows .NET Application Pipeline Adapter.
 
-Implements project discovery, prerequisite checks, isolated staging, source
-immutability verification, release build orchestration (`dotnet build -c Release`),
-PE32/PE32+ metadata inspection, Authenticode verification, and structured
-verification reporting.
+Implements project/solution discovery, prerequisite checks, isolated staging,
+source immutability verification, overwrite safeguards, release build
+orchestration (`dotnet build -c Release`), dependency/runtimeconfig/resource
+preservation, PE32/PE32+ metadata inspection, optional Authenticode signing
+and verification, and structured verification reporting.
 
 Honest capability boundary:
 - Orchestrates .NET release builds with deterministic/Release MSBuild settings,
   PE/CLR inspection, and Authenticode signature verification.
-- Does NOT claim IL obfuscation unless an external IL obfuscator is explicitly
-  configured and executed.
+- Does NOT claim IL obfuscation (Obfuscar) or native PE symbol stripping.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -29,7 +30,7 @@ from appshield.adapters.base import (
     ProjectInspection,
     ProtectionResult,
 )
-from appshield.config import AppShieldConfig
+from appshield.config import AppShieldConfig, OverwriteError
 from appshield.gradle import build_safe_env
 from appshield.pe_inspector import (
     find_signtool,
@@ -125,11 +126,15 @@ class WindowsPipelineAdapter(PlatformAdapter):
                 "No <TargetFramework> declared in discovered .csproj file(s)."
             )
 
-        build_file = info.csproj_files[0] if info.csproj_files else None
+        build_file = (
+            info.sln_files[0]
+            if info.sln_files
+            else (info.csproj_files[0] if info.csproj_files else None)
+        )
         return ProjectInspection(
             is_supported=len(errors) == 0,
             platform="windows",
-            project_type="dotnet_msbuild",
+            project_type="dotnet_solution" if info.sln_files else "dotnet_msbuild",
             module_name=info.assembly_names[0] if info.assembly_names else None,
             build_file=build_file,
             rules_file=None,
@@ -235,6 +240,43 @@ class WindowsPipelineAdapter(PlatformAdapter):
                 error_message="; ".join(inspection.errors),
             )
 
+        variant = (config.android.build_variant or "release").strip()
+        if variant.lower() == "debug":
+            return ProtectionResult(
+                success=False,
+                protected_artifact_path=None,
+                logs=[
+                    "Rejected Debug build configuration for Windows release protection."
+                ],
+                error_message="Debug configuration is not permitted; use Release.",
+            )
+        build_cfg = "Release" if variant.lower() == "release" else variant
+
+        output_dir = config.output.dir.resolve()
+        export_root = output_dir / "windows_release"
+        report_path = output_dir / "windows_verification_report.json"
+        if not config.output.overwrite_existing and (
+            export_root.exists() or report_path.exists()
+        ):
+            raise OverwriteError(
+                f"Destination Windows output already exists under '{output_dir}'. "
+                "Use '--overwrite' or set 'output.overwrite_existing: true'."
+            )
+
+        if (
+            config.android.signing.enabled
+            and config.android.signing.is_production
+            and not allow_production_signing
+        ):
+            return ProtectionResult(
+                success=False,
+                protected_artifact_path=None,
+                logs=[
+                    "Production Authenticode signing blocked without --allow-production-signing."
+                ],
+                error_message="Production signing requires explicit authorization.",
+            )
+
         dotnet_bin = shutil.which("dotnet")
         if dotnet_bin is None:
             return ProtectionResult(
@@ -244,7 +286,6 @@ class WindowsPipelineAdapter(PlatformAdapter):
                 error_message="Missing required .NET SDK ('dotnet') for Windows build.",
             )
 
-        output_dir = config.output.dir.resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
 
         with SandboxManager(
@@ -256,7 +297,11 @@ class WindowsPipelineAdapter(PlatformAdapter):
             self.stage_rules(staging_dir)
             logs.append(f"Staged Windows project in isolated sandbox: '{staging_dir}'.")
 
-            cmd = [dotnet_bin, "build", "-c", "Release"]
+            info = discover_windows_project(staging_dir)
+            target_file = (
+                str(info.sln_files[0]) if info.sln_files else str(info.csproj_files[0])
+            )
+            cmd = [dotnet_bin, "build", target_file, "-c", build_cfg]
             proc = subprocess.run(
                 cmd,
                 cwd=str(staging_dir),
@@ -273,49 +318,101 @@ class WindowsPipelineAdapter(PlatformAdapter):
                     logs=logs + [proc.stdout[-1500:], proc.stderr[-1500:]],
                     error_message=f"dotnet build failed with exit code {proc.returncode}.",
                 )
-            logs.append("Release build succeeded (dotnet build -c Release).")
+            logs.append(f"Release build succeeded (dotnet build -c {build_cfg}).")
 
-            # Discover compiled PE artifacts (.exe / .dll) under bin/Release
             pe_files = sorted(
                 p
                 for p in staging_dir.rglob("*")
                 if p.is_file()
                 and p.suffix.lower() in (".exe", ".dll")
                 and "bin" in p.parts
-                and "Release" in p.parts
+                and build_cfg in p.parts
             )
             if not pe_files:
                 return ProtectionResult(
                     success=False,
                     protected_artifact_path=None,
                     logs=logs,
-                    error_message="No Release PE (.exe/.dll) artifacts found after dotnet build.",
+                    error_message=f"No {build_cfg} PE (.exe/.dll) artifacts found after dotnet build.",
                 )
 
             primary_pe = next(
                 (p for p in pe_files if p.suffix.lower() == ".exe"), pe_files[0]
             )
-            exported_artifacts: list[dict[str, Any]] = []
-            export_root = output_dir / "windows_release"
+            if export_root.exists():
+                shutil.rmtree(export_root)
             export_root.mkdir(parents=True, exist_ok=True)
-            primary_dest: Path | None = None
 
-            for src_pe in pe_files:
-                dest_pe = export_root / src_pe.name
-                shutil.copy2(src_pe, dest_pe)
-                if src_pe == primary_pe:
-                    primary_dest = dest_pe
-                    for sidecar in src_pe.parent.glob("*.json"):
-                        if sidecar.name.endswith((".runtimeconfig.json", ".deps.json")):
-                            shutil.copy2(sidecar, export_root / sidecar.name)
-                pe_meta = inspect_pe_file(dest_pe)
-                auth_sig = verify_authenticode_signature(dest_pe)
-                exported_artifacts.append(
-                    {
-                        "pe_metadata": pe_meta.to_dict(),
-                        "authenticode": auth_sig,
-                    }
+            # Preserve all runtime files (assemblies, runtimeconfig.json, deps.json, content json)
+            for item in primary_pe.parent.iterdir():
+                if item.is_file() and item.suffix.lower() in (
+                    ".exe",
+                    ".dll",
+                    ".json",
+                    ".pdb",
+                ):
+                    shutil.copy2(item, export_root / item.name)
+
+            primary_dest = export_root / primary_pe.name
+
+            # Optional development/test Authenticode signing via signtool.exe
+            signing_mode = "unsigned"
+            if config.android.signing.enabled and config.android.signing.keystore_path:
+                signtool = find_signtool()
+                pfx_path = config.android.signing.keystore_path.resolve()
+                pw_env = config.android.signing.keystore_password_env
+                pfx_pw = os.environ.get(pw_env, "") if pw_env else ""
+                if signtool is None or not pfx_path.is_file() or not pfx_pw:
+                    return ProtectionResult(
+                        success=False,
+                        protected_artifact_path=None,
+                        logs=logs,
+                        error_message="Authenticode signing enabled, but signtool.exe, PFX file, or password env var is missing.",
+                    )
+                s_proc = subprocess.run(
+                    [
+                        str(signtool),
+                        "sign",
+                        "/fd",
+                        "SHA256",
+                        "/f",
+                        str(pfx_path),
+                        "/p",
+                        pfx_pw,
+                        str(primary_dest),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
                 )
+                if s_proc.returncode != 0:
+                    return ProtectionResult(
+                        success=False,
+                        protected_artifact_path=None,
+                        logs=logs + [s_proc.stderr[-500:]],
+                        error_message=f"signtool sign failed with exit code {s_proc.returncode}.",
+                    )
+                signing_mode = (
+                    "production_signed"
+                    if config.android.signing.is_production
+                    else "development_self_signed"
+                )
+                logs.append(
+                    f"Authenticode signed '{primary_dest.name}' ({signing_mode})."
+                )
+
+            exported_artifacts: list[dict[str, Any]] = []
+            for dest_pe in sorted(export_root.iterdir()):
+                if dest_pe.is_file() and dest_pe.suffix.lower() in (".exe", ".dll"):
+                    pe_meta = inspect_pe_file(dest_pe)
+                    auth_sig = verify_authenticode_signature(dest_pe)
+                    exported_artifacts.append(
+                        {
+                            "pe_metadata": pe_meta.to_dict(),
+                            "authenticode": auth_sig,
+                        }
+                    )
 
             if config.input.verify_source_immutability:
                 sandbox.verify_source_integrity()
@@ -324,15 +421,22 @@ class WindowsPipelineAdapter(PlatformAdapter):
             report_payload = {
                 "platform": "windows",
                 "project_name": config.project_name,
-                "capability_boundary": (
-                    "Windows adapter validates .NET/MSBuild release builds, PE32/PE32+ metadata, "
-                    "SHA-256 identity, and Authenticode signatures. IL obfuscation is not bundled."
-                ),
+                "build_configuration": build_cfg,
+                "signing_mode": signing_mode,
+                "transformations_applied": [
+                    "MSBuild Release optimization (Optimize=true)",
+                    "Deterministic PE metadata (Deterministic=true)",
+                    "Portable debug symbol generation (DebugType=portable)",
+                    f"Authenticode signing ({signing_mode})",
+                ],
+                "unimplemented_original_requirements": [
+                    "Bundled IL obfuscation (Obfuscar)",
+                    "Native PE symbol stripping",
+                ],
                 "artifacts_count": len(exported_artifacts),
                 "artifacts": exported_artifacts,
                 "source_immutability_verified": config.input.verify_source_immutability,
             }
-            report_path = output_dir / "windows_verification_report.json"
             report_path.write_text(
                 json.dumps(report_payload, indent=2), encoding="utf-8"
             )
