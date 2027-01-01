@@ -231,11 +231,12 @@ jobs:
           if ! xcodebuild test \
             -project "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj" \
             -scheme IosSampleApp \
-            -configuration Release \
+            -configuration Debug \
             -sdk iphonesimulator \
             -destination "id=$UDID" \
             -derivedDataPath "$VAL_ROOT/uitest_derived" \
             CODE_SIGN_IDENTITY="-" > "$VAL_ROOT/xcode_test.log" 2>&1; then
+            xcodebuild -list -project "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj" >> "$VAL_ROOT/xcode_test.log" 2>&1 || true
             echo "::error::xcodebuild test failed: $(tail -n 40 "$VAL_ROOT/xcode_test.log" | tr '\n' ' ')"
             tail -n 80 "$VAL_ROOT/xcode_test.log"
             exit 1
