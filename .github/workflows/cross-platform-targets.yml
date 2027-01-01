@@ -38,6 +38,7 @@ jobs:
       - name: Build, inspect, and execute Windows .NET fixture via AppShield
         shell: pwsh
         run: |
+          try {
           $val = Join-Path $env:TEMP "appshield_win_ci"
           if (Test-Path $val) { Remove-Item -Recurse -Force $val }
           New-Item -ItemType Directory -Path $val | Out-Null
@@ -145,6 +146,10 @@ jobs:
             throw "Signed protected run mismatch: $signedRun"
           }
           git diff --exit-code tests/fixtures/
+          } catch {
+            Write-Host "::error::WIN_STEP_ERR: $($_.Exception.Message)"
+            throw
+          }
 
   ios-simulator-validation:
     name: iOS Xcode Build & Simulator Execution
@@ -238,6 +243,10 @@ jobs:
 
           xcrun simctl shutdown "$UDID" || true
           git diff --exit-code tests/fixtures/
+          } catch {
+            Write-Host "::error::WIN_STEP_ERR: $($_.Exception.Message)"
+            throw
+          }
 
   auth-backend-integration:
     name: Production Auth Backend & Attestation Integration
@@ -269,6 +278,7 @@ jobs:
 
       - name: Containerized Docker Auth Backend & JVM Client Integration
         run: |
+          trap 'echo "::error::AUTH_ERR line=$LINENO logs=$(docker logs appshield-auth-ci 2>&1 | tail -n 20 | tr "\n" " ")"' ERR
           WORK="/tmp/appshield_docker_auth"
           rm -rf "$WORK" && mkdir -p "$WORK/data" "$WORK/keys"
           python - <<'PY'
