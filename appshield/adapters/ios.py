@@ -271,21 +271,35 @@ class IosPipelineAdapter(PlatformAdapter):
                 for p in info.xcodeproj_dirs
             )
             if info.workspaces:
-                cmd.extend(["-workspace", str(info.workspaces[0]), "-scheme", scheme])
+                cmd.extend(
+                    [
+                        "-workspace",
+                        str(info.workspaces[0]),
+                        "-scheme",
+                        scheme,
+                        "-derivedDataPath",
+                        str(derived),
+                    ]
+                )
             elif info.xcodeproj_dirs:
                 cmd.extend(["-project", str(info.xcodeproj_dirs[0])])
                 if has_explicit_scheme:
-                    cmd.extend(["-scheme", scheme])
+                    cmd.extend(["-scheme", scheme, "-derivedDataPath", str(derived)])
                 else:
-                    cmd.extend(["-target", scheme])
+                    cmd.extend(
+                        [
+                            "-target",
+                            scheme,
+                            f"CONFIGURATION_BUILD_DIR={derived}",
+                            f"DWARF_DSYM_FOLDER_PATH={derived}",
+                        ]
+                    )
             cmd.extend(
                 [
                     "-configuration",
                     "Release",
                     "-sdk",
                     "iphonesimulator",
-                    "-derivedDataPath",
-                    str(derived),
                     "-xcconfig",
                     str(xcconfig),
                     "CODE_SIGN_IDENTITY=",
