@@ -284,6 +284,7 @@ class IosPipelineAdapter(PlatformAdapter):
                     str(xcconfig),
                     "CODE_SIGN_IDENTITY=",
                     "CODE_SIGNING_REQUIRED=NO",
+                    "CODE_SIGNING_ALLOWED=NO",
                     "build",
                 ]
             )

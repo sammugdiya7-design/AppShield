@@ -58,13 +58,13 @@
 			targets = (A5000001, );
 		};
 		A6000001 = {
-			isa = XCBuildConfigurationList;
+			isa = XCConfigurationList;
 			buildConfigurations = (A7000001, A7000002, );
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
 		A6000002 = {
-			isa = XCBuildConfigurationList;
+			isa = XCConfigurationList;
 			buildConfigurations = (A7000003, A7000004, );
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

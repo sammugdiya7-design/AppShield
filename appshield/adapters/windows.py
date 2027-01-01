@@ -305,6 +305,9 @@ class WindowsPipelineAdapter(PlatformAdapter):
                 shutil.copy2(src_pe, dest_pe)
                 if src_pe == primary_pe:
                     primary_dest = dest_pe
+                    for sidecar in src_pe.parent.glob("*.json"):
+                        if sidecar.name.endswith((".runtimeconfig.json", ".deps.json")):
+                            shutil.copy2(sidecar, export_root / sidecar.name)
                 pe_meta = inspect_pe_file(dest_pe)
                 auth_sig = verify_authenticode_signature(dest_pe)
                 exported_artifacts.append(
