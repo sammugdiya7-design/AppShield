@@ -404,8 +404,15 @@ jobs:
                           .build(),
                       HttpResponse.BodyHandlers.ofString()
                   );
-                  if (authResp.statusCode() != 200 || !authResp.body().contains("AUTHORIZED")) {
+                  if (authResp.statusCode() != 200) {
                       throw new RuntimeException("Authorize failed: " + authResp.statusCode() + " " + authResp.body());
+                  }
+                  String abody = authResp.body();
+                  int pidx = abody.indexOf("\"payload_b64\": \"") + 16;
+                  String pb64 = abody.substring(pidx, abody.indexOf("\"", pidx));
+                  String decodedPayload = new String(java.util.Base64.getUrlDecoder().decode(pb64), java.nio.charset.StandardCharsets.UTF_8);
+                  if (!decodedPayload.contains("\"AUTHORIZED\"")) {
+                      throw new RuntimeException("Expected AUTHORIZED in decoded payload: " + decodedPayload);
                   }
                   System.out.println("JVM_AUTH_CLIENT_OK");
               }
