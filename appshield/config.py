@@ -1758,7 +1758,53 @@ def validate_and_parse_config(
     )
 
     # 4. Android configuration (for platform == 'android')
+    # Also allow optional android.signing / android.build_variant when platform == 'windows' or 'ios'
     android_config = AndroidConfig()
+    if platform in ("windows", "ios") and isinstance(raw_data.get("android"), dict):
+        raw_non_android = raw_data["android"]
+        if isinstance(raw_non_android.get("build_variant"), str):
+            android_config.build_variant = raw_non_android["build_variant"]
+        raw_sig_na = raw_non_android.get("signing")
+        if isinstance(raw_sig_na, dict):
+            na_enabled = _require_bool(
+                raw_sig_na,
+                "enabled",
+                False,
+                field_path="android.signing.enabled",
+            )
+            na_prod = _require_bool(
+                raw_sig_na,
+                "is_production",
+                False,
+                field_path="android.signing.is_production",
+            )
+            na_ks_raw = raw_sig_na.get("keystore_path")
+            na_ks = (
+                (base_dir / na_ks_raw).resolve()
+                if isinstance(na_ks_raw, str)
+                and na_ks_raw.strip()
+                and not Path(na_ks_raw).is_absolute()
+                else (
+                    Path(na_ks_raw).resolve()
+                    if isinstance(na_ks_raw, str) and na_ks_raw.strip()
+                    else None
+                )
+            )
+            na_alias = raw_sig_na.get("key_alias")
+            na_ks_pw_env = raw_sig_na.get("keystore_password_env")
+            na_key_pw_env = raw_sig_na.get("key_password_env")
+            android_config.signing = SigningConfig(
+                enabled=na_enabled,
+                is_production=na_prod,
+                keystore_path=na_ks,
+                key_alias=na_alias if isinstance(na_alias, str) else None,
+                keystore_password_env=(
+                    na_ks_pw_env if isinstance(na_ks_pw_env, str) else None
+                ),
+                key_password_env=(
+                    na_key_pw_env if isinstance(na_key_pw_env, str) else None
+                ),
+            )
     if platform == "android":
         raw_android = raw_data.get("android", {})
         if not isinstance(raw_android, dict):
