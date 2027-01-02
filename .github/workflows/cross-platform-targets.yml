@@ -228,6 +228,52 @@ jobs:
           echo "LAUNCH2=$LAUNCH2"
 
           cp -R tests/fixtures/ios_swift_sample "$VAL_ROOT/ios_uitest_copy"
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          cat > "$VAL_ROOT/ios_uitest_copy/project.yml" <<'YML'
+          name: IosSampleApp
+          options:
+            bundleIdPrefix: com.appshield
+            deploymentTarget:
+              iOS: "16.0"
+          targets:
+            IosSampleApp:
+              type: application
+              platform: iOS
+              sources:
+                - IosSampleApp
+              settings:
+                base:
+                  GENERATE_INFOPLIST_FILE: YES
+                  INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+                  INFOPLIST_KEY_UILaunchScreen_Generation: YES
+                  PRODUCT_BUNDLE_IDENTIFIER: com.appshield.iossample
+                  SWIFT_VERSION: "5.0"
+            IosSampleAppUITests:
+              type: bundle.ui-testing
+              platform: iOS
+              sources:
+                - IosSampleAppUITests
+              dependencies:
+                - target: IosSampleApp
+              settings:
+                base:
+                  GENERATE_INFOPLIST_FILE: YES
+                  PRODUCT_BUNDLE_IDENTIFIER: com.appshield.iossample.uitests
+                  SWIFT_VERSION: "5.0"
+          schemes:
+            IosSampleApp:
+              build:
+                targets:
+                  IosSampleApp: all
+                  IosSampleAppUITests: [test]
+              test:
+                targets:
+                  - IosSampleAppUITests
+          YML
+          rm -rf "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj"
+          xcodegen generate --spec "$VAL_ROOT/ios_uitest_copy/project.yml" --project "$VAL_ROOT/ios_uitest_copy"
           if ! xcodebuild test \
             -project "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj" \
             -scheme IosSampleApp \
@@ -235,7 +281,6 @@ jobs:
             -destination "id=$UDID" \
             -derivedDataPath "$VAL_ROOT/uitest_derived" \
             CODE_SIGN_IDENTITY="-" > "$VAL_ROOT/xcode_test.log" 2>&1; then
-            xcodebuild -list -project "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj" >> "$VAL_ROOT/xcode_test.log" 2>&1 || true
             echo "::error::xcodebuild test failed: $(tail -n 40 "$VAL_ROOT/xcode_test.log" | tr '\n' ' ')"
             tail -n 80 "$VAL_ROOT/xcode_test.log"
             exit 1
