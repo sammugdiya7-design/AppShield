@@ -298,10 +298,6 @@ jobs:
 
           xcrun simctl shutdown "$UDID" || true
           git diff --exit-code tests/fixtures/
-          } catch {
-            Write-Host "::error::WIN_STEP_ERR: $($_.Exception.Message)"
-            throw
-          }
 
   auth-backend-integration:
     name: Production Auth Backend & Attestation Integration
