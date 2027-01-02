@@ -229,9 +229,12 @@ jobs:
 
           cp -R tests/fixtures/ios_swift_sample "$VAL_ROOT/ios_uitest_copy"
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
-          cat > "$VAL_ROOT/ios_uitest_copy/project.yml" <<'YML'
+          python - <<'PY'
+          import textwrap
+          from pathlib import Path
+          Path("/tmp/appshield_ios_ci/ios_uitest_copy/project.yml").write_text(textwrap.dedent("""\
           name: IosSampleApp
           options:
             bundleIdPrefix: com.appshield
@@ -271,7 +274,8 @@ jobs:
               test:
                 targets:
                   - IosSampleAppUITests
-          YML
+          """), encoding="utf-8")
+          PY
           rm -rf "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj"
           xcodegen generate --spec "$VAL_ROOT/ios_uitest_copy/project.yml" --project "$VAL_ROOT/ios_uitest_copy"
           if ! xcodebuild test \
