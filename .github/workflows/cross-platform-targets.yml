@@ -270,14 +270,18 @@ jobs:
               build:
                 targets:
                   IosSampleApp: all
-                  IosSampleAppUITests: [test]
+                  IosSampleAppUITests: [testing]
               test:
                 targets:
                   - IosSampleAppUITests
           """), encoding="utf-8")
           PY
           rm -rf "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj"
-          xcodegen generate --spec "$VAL_ROOT/ios_uitest_copy/project.yml" --project "$VAL_ROOT/ios_uitest_copy"
+          if ! xcodegen generate --spec "$VAL_ROOT/ios_uitest_copy/project.yml" --project "$VAL_ROOT/ios_uitest_copy" > "$VAL_ROOT/xcodegen.log" 2>&1; then
+            echo "::error::xcodegen failed: $(cat "$VAL_ROOT/xcodegen.log" | tr '\n' ' ')"
+            cat "$VAL_ROOT/xcodegen.log"
+            exit 1
+          fi
           if ! xcodebuild test \
             -project "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj" \
             -scheme IosSampleApp \
