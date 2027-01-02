@@ -46,6 +46,13 @@ markers = [
     "android_runtime: End-to-end runtime tests requiring a booted Android emulator or device.",
 ]
 
+[tool.coverage.paths]
+source = [
+    "appshield",
+    "/home/runner/work/AppShield/AppShield/appshield",
+    "D:\\a\\AppShield\\AppShield\\appshield",
+]
+
 [tool.coverage.report]
 fail_under = 80
 

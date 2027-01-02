@@ -60,6 +60,7 @@ class ParsedKeyDescription:
     unique_id: bytes
     software_enforced_tags: tuple[int, ...]
     tee_enforced_tags: tuple[int, ...]
+    attestation_application_packages: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -117,17 +118,43 @@ def _parse_der_int(val: bytes) -> int:
     return int.from_bytes(val, "big", signed=True)
 
 
-def _parse_authorization_list_tags(seq_bytes: bytes) -> tuple[int, ...]:
+def _parse_authorization_list(
+    seq_bytes: bytes,
+) -> tuple[tuple[int, ...], dict[int, bytes]]:
     tags: list[int] = []
+    values: dict[int, bytes] = {}
     pos = 0
     while pos < len(seq_bytes):
-        raw_tag, low_tag, _, next_pos = _read_tlv(seq_bytes, pos)
-        if raw_tag > 0xFF:
-            tags.append(raw_tag & 0xFFFF)
-        else:
-            tags.append(low_tag)
+        raw_tag, low_tag, val, next_pos = _read_tlv(seq_bytes, pos)
+        tag_id = (raw_tag & 0xFFFF) if raw_tag > 0xFF else low_tag
+        tags.append(tag_id)
+        values[tag_id] = val
         pos = next_pos
-    return tuple(tags)
+    return tuple(tags), values
+
+
+def _parse_attestation_application_id_packages(raw_709: bytes) -> tuple[str, ...]:
+    """Decode package names from Android AttestationApplicationId (tag 709)."""
+    try:
+        t, _, inner, _ = _read_tlv(raw_709, 0)
+        if t == 0x04:
+            t, _, inner, _ = _read_tlv(inner, 0)
+        if t != 0x30:
+            return ()
+        set_t, _, set_body, _ = _read_tlv(inner, 0)
+        if set_t != 0x31:
+            return ()
+        pkgs: list[str] = []
+        pos = 0
+        while pos < len(set_body):
+            item_t, _, item_body, pos = _read_tlv(set_body, pos)
+            if item_t == 0x30:
+                p_t, _, p_bytes, _ = _read_tlv(item_body, 0)
+                if p_t == 0x04:
+                    pkgs.append(p_bytes.decode("utf-8", errors="replace"))
+        return tuple(pkgs)
+    except KeyAttestationError:
+        return ()
 
 
 def parse_key_description_der(ext_der: bytes) -> ParsedKeyDescription:
@@ -176,12 +203,17 @@ def parse_key_description_der(ext_der: bytes) -> ParsedKeyDescription:
     t6, _, sw_seq, pos = _read_tlv(body, pos)
     if t6 != 0x30:
         raise KeyAttestationError("Expected SEQUENCE for softwareEnforced.")
-    sw_tags = _parse_authorization_list_tags(sw_seq)
+    sw_tags, sw_values = _parse_authorization_list(sw_seq)
+    app_pkgs = (
+        _parse_attestation_application_id_packages(sw_values[709])
+        if 709 in sw_values
+        else ()
+    )
 
     t7, _, tee_seq, _ = _read_tlv(body, pos)
     if t7 != 0x30:
         raise KeyAttestationError("Expected SEQUENCE for teeEnforced.")
-    tee_tags = _parse_authorization_list_tags(tee_seq)
+    tee_tags, _ = _parse_authorization_list(tee_seq)
 
     return ParsedKeyDescription(
         attestation_version=att_ver,
@@ -198,6 +230,7 @@ def parse_key_description_der(ext_der: bytes) -> ParsedKeyDescription:
         unique_id=unique_id,
         software_enforced_tags=sw_tags,
         tee_enforced_tags=tee_tags,
+        attestation_application_packages=app_pkgs,
     )
 
 
@@ -251,16 +284,17 @@ def _pem_to_der(pem_or_b64: str) -> bytes:
 
 def _verify_x509_chain_with_jdk(
     cert_chain_pem: list[str],
-    trusted_root_pem: str,
+    trusted_roots_pem: list[str],
     check_revocation: bool = False,
-) -> tuple[bool, str, bytes | None, str | None]:
+) -> tuple[bool, str, bytes | None, list[str]]:
     """
-    Use JDK `CertificateFactory` + `CertPathValidator("PKIX")` and extract the
-    Android Key Attestation extension bytes and leaf serial number.
+    Use JDK `CertificateFactory` + `CertPathValidator("PKIX")` with one or more
+    trusted roots (supporting official root rotation) and extract the Android Key
+    Attestation extension bytes plus serial numbers for every certificate in the chain.
     """
     java_bin, helper_dir = _ensure_crypto_helper_dir()
-    verifier_java = helper_dir / "AppShieldAttestationVerifierV2.java"
-    verifier_class = helper_dir / "AppShieldAttestationVerifierV2.class"
+    verifier_java = helper_dir / "AppShieldAttestationVerifierV3.java"
+    verifier_class = helper_dir / "AppShieldAttestationVerifierV3.class"
     if not verifier_class.is_file():
         verifier_java.write_text(
             """
@@ -275,25 +309,33 @@ import java.security.cert.TrustAnchor;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
-public final class AppShieldAttestationVerifierV2 {
+public final class AppShieldAttestationVerifierV3 {
     public static void main(String[] args) throws Exception {
         CertificateFactory cf = CertificateFactory.getInstance("X.509");
         boolean revocationEnabled = Boolean.parseBoolean(args[0]);
-        byte[] rootBytes = Files.readAllBytes(Paths.get(args[1]));
-        X509Certificate rootCert = (X509Certificate) cf.generateCertificate(new ByteArrayInputStream(rootBytes));
+        int numRoots = Integer.parseInt(args[1]);
+        Set<TrustAnchor> anchors = new HashSet<>();
+        for (int i = 0; i < numRoots; i++) {
+            byte[] rootBytes = Files.readAllBytes(Paths.get(args[2 + i]));
+            X509Certificate rootCert = (X509Certificate) cf.generateCertificate(new ByteArrayInputStream(rootBytes));
+            anchors.add(new TrustAnchor(rootCert, null));
+        }
         List<X509Certificate> chain = new ArrayList<>();
-        for (int i = 2; i < args.length; i++) {
+        for (int i = 2 + numRoots; i < args.length; i++) {
             byte[] cb = Files.readAllBytes(Paths.get(args[i]));
             chain.add((X509Certificate) cf.generateCertificate(new ByteArrayInputStream(cb)));
         }
         CertPath cp = cf.generateCertPath(chain);
-        PKIXParameters params = new PKIXParameters(Collections.singleton(new TrustAnchor(rootCert, null)));
+        PKIXParameters params = new PKIXParameters(anchors);
         params.setRevocationEnabled(revocationEnabled);
         CertPathValidator.getInstance("PKIX").validate(cp, params);
-        System.out.println("SERIAL:" + chain.get(0).getSerialNumber().toString(16).toLowerCase());
+        for (X509Certificate cert : chain) {
+            System.out.println("SERIAL:" + cert.getSerialNumber().toString(16).toLowerCase());
+        }
         byte[] ext = chain.get(0).getExtensionValue("1.3.6.1.4.1.11129.2.1.17");
         if (ext == null) {
             System.out.println("EXT_MISSING");
@@ -324,8 +366,11 @@ public final class AppShieldAttestationVerifierV2 {
 
     with tempfile.TemporaryDirectory(prefix="appshield_att_") as td:
         td_path = Path(td)
-        root_file = td_path / "root.der"
-        root_file.write_bytes(_pem_to_der(trusted_root_pem))
+        root_files: list[str] = []
+        for idx, r_pem in enumerate(trusted_roots_pem):
+            rf = td_path / f"root_{idx}.der"
+            rf.write_bytes(_pem_to_der(r_pem))
+            root_files.append(str(rf))
         chain_files: list[str] = []
         for idx, pem in enumerate(cert_chain_pem):
             cf = td_path / f"cert_{idx}.der"
@@ -336,9 +381,10 @@ public final class AppShieldAttestationVerifierV2 {
                 java_bin,
                 "-cp",
                 str(helper_dir),
-                "AppShieldAttestationVerifierV2",
+                "AppShieldAttestationVerifierV3",
                 "true" if check_revocation else "false",
-                str(root_file),
+                str(len(root_files)),
+                *root_files,
                 *chain_files,
             ],
             capture_output=True,
@@ -347,23 +393,24 @@ public final class AppShieldAttestationVerifierV2 {
             check=False,
         )
         if proc.returncode != 0:
-            return False, (proc.stderr or proc.stdout).strip(), None, None
-        serial_hex: str | None = None
+            return False, (proc.stderr or proc.stdout).strip(), None, []
+        serials_hex: list[str] = []
         ext_bytes: bytes | None = None
         for line in proc.stdout.splitlines():
             if line.startswith("SERIAL:"):
-                serial_hex = line.split(":", 1)[1].strip().lower()
+                serials_hex.append(line.split(":", 1)[1].strip().lower())
             elif line.startswith("EXT_B64:"):
                 ext_bytes = base64.b64decode(line.split(":", 1)[1].strip())
         if ext_bytes is not None:
-            return True, "OK", ext_bytes, serial_hex
-        return True, "EXT_MISSING", None, serial_hex
+            return True, "OK", ext_bytes, serials_hex
+        return True, "EXT_MISSING", None, serials_hex
 
 
 def verify_android_key_attestation(
     *,
     cert_chain_pem: list[str],
-    trusted_root_pem: str,
+    trusted_root_pem: str = "",
+    trusted_roots_pem: list[str] | None = None,
     expected_challenge: bytes,
     require_hardware_backed: bool = True,
     is_google_hardware_root: bool = False,
@@ -372,8 +419,10 @@ def verify_android_key_attestation(
     expected_package_name: str | None = None,
 ) -> KeyAttestationVerificationResult:
     """
-    Verify an Android Key Attestation X.509 chain, extract the KeyDescription
-    extension, validate challenge binding, revocation status, and hardware security level.
+    Verify an Android Key Attestation X.509 chain against one or more trusted
+    roots (supporting root rotation), extract the KeyDescription extension, and
+    validate challenge binding, revocation across all chain certificates,
+    application identity, and hardware security level.
     """
     if not cert_chain_pem:
         return KeyAttestationVerificationResult(
@@ -390,7 +439,10 @@ def verify_android_key_attestation(
         )
 
     leaf_sha = hashlib.sha256(_pem_to_der(cert_chain_pem[0])).hexdigest()
-    if not trusted_root_pem or not trusted_root_pem.strip():
+    roots = [r for r in (trusted_roots_pem or []) if r and r.strip()]
+    if trusted_root_pem and trusted_root_pem.strip():
+        roots.append(trusted_root_pem)
+    if not roots:
         return KeyAttestationVerificationResult(
             verified=False,
             trust_mode="LOCAL_KEYINFO_ONLY",
@@ -410,9 +462,9 @@ def verify_android_key_attestation(
         else "FIXTURE_TESTED_ATTESTATION"
     )
 
-    ok, msg, ext_der, serial_hex = _verify_x509_chain_with_jdk(
+    ok, msg, ext_der, serials_hex = _verify_x509_chain_with_jdk(
         cert_chain_pem,
-        trusted_root_pem,
+        roots,
         check_revocation=check_revocation,
     )
     if not ok:
@@ -429,23 +481,24 @@ def verify_android_key_attestation(
             details={"error": msg},
         )
 
-    if revoked_serials and serial_hex:
+    if revoked_serials and serials_hex:
         normalized_revoked = {
             s.strip().lower().lstrip("0") or "0" for s in revoked_serials
         }
-        if (serial_hex.lstrip("0") or "0") in normalized_revoked:
-            return KeyAttestationVerificationResult(
-                verified=False,
-                trust_mode=trust_mode,
-                is_google_root_verified=False,
-                reason_code="ATTESTATION_CERTIFICATE_REVOKED",
-                attestation_security_level="UNKNOWN",
-                keymaster_security_level="UNKNOWN",
-                challenge_matched=False,
-                chain_length=len(cert_chain_pem),
-                leaf_cert_sha256=leaf_sha,
-                details={"revoked_serial": serial_hex},
-            )
+        for sh in serials_hex:
+            if (sh.lstrip("0") or "0") in normalized_revoked:
+                return KeyAttestationVerificationResult(
+                    verified=False,
+                    trust_mode=trust_mode,
+                    is_google_root_verified=False,
+                    reason_code="ATTESTATION_CERTIFICATE_REVOKED",
+                    attestation_security_level="UNKNOWN",
+                    keymaster_security_level="UNKNOWN",
+                    challenge_matched=False,
+                    chain_length=len(cert_chain_pem),
+                    leaf_cert_sha256=leaf_sha,
+                    details={"revoked_serial": sh, "chain_serials": serials_hex},
+                )
     if ext_der is None:
         return KeyAttestationVerificationResult(
             verified=False,
@@ -494,19 +547,39 @@ def verify_android_key_attestation(
             details={"attestation_version": parsed.attestation_version},
         )
 
-    if expected_package_name and 709 not in parsed.software_enforced_tags:
-        return KeyAttestationVerificationResult(
-            verified=False,
-            trust_mode=trust_mode,
-            is_google_root_verified=False,
-            reason_code="ATTESTATION_APP_ID_MISSING",
-            attestation_security_level=parsed.attestation_security_level_name,
-            keymaster_security_level=parsed.keymaster_security_level_name,
-            challenge_matched=True,
-            chain_length=len(cert_chain_pem),
-            leaf_cert_sha256=leaf_sha,
-            details={"expected_package_name": expected_package_name},
-        )
+    if expected_package_name:
+        if 709 not in parsed.software_enforced_tags:
+            return KeyAttestationVerificationResult(
+                verified=False,
+                trust_mode=trust_mode,
+                is_google_root_verified=False,
+                reason_code="ATTESTATION_APP_ID_MISSING",
+                attestation_security_level=parsed.attestation_security_level_name,
+                keymaster_security_level=parsed.keymaster_security_level_name,
+                challenge_matched=True,
+                chain_length=len(cert_chain_pem),
+                leaf_cert_sha256=leaf_sha,
+                details={"expected_package_name": expected_package_name},
+            )
+        if (
+            parsed.attestation_application_packages
+            and expected_package_name not in parsed.attestation_application_packages
+        ):
+            return KeyAttestationVerificationResult(
+                verified=False,
+                trust_mode=trust_mode,
+                is_google_root_verified=False,
+                reason_code="ATTESTATION_APP_ID_MISMATCH",
+                attestation_security_level=parsed.attestation_security_level_name,
+                keymaster_security_level=parsed.keymaster_security_level_name,
+                challenge_matched=True,
+                chain_length=len(cert_chain_pem),
+                leaf_cert_sha256=leaf_sha,
+                details={
+                    "expected_package_name": expected_package_name,
+                    "observed_packages": list(parsed.attestation_application_packages),
+                },
+            )
 
     return KeyAttestationVerificationResult(
         verified=True,
@@ -522,6 +595,10 @@ def verify_android_key_attestation(
             "attestation_version": parsed.attestation_version,
             "keymaster_version": parsed.keymaster_version,
             "tee_enforced_tags_count": len(parsed.tee_enforced_tags),
-            "leaf_serial_hex": serial_hex,
+            "leaf_serial_hex": serials_hex[0] if serials_hex else None,
+            "chain_serials": serials_hex,
+            "attestation_application_packages": list(
+                parsed.attestation_application_packages
+            ),
         },
     )

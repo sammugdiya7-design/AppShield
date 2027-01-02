@@ -53,3 +53,21 @@ appshield keys assess-hardware
 ## 5. Migrating from v0.2.1
 
 All `v0.2.1` `appshield.yaml` configs, CLI flags (`protect`, `verify`, `doctor`, `license`, `evidence`), and `.evidence.json` bundles remain backward-compatible in `v0.3.0`.
+
+## 6. Owner-Controlled Hosting Deployment Checklist
+
+1. **Container image**: Build from [deploy/Dockerfile](../deploy/Dockerfile) (`docker build -f deploy/Dockerfile -t appshield-auth:latest .`) with non-root runtime user and read-only root filesystem where supported.
+2. **Mandatory production environment variables** (`AuthServerConfig.validate()` fails closed if missing):
+   - `APPSHIELD_AUTH_MODE=production`
+   - `APPSHIELD_AUTH_DB_PATH=/var/lib/appshield/auth.db` (persistent volume; `:memory:` is rejected)
+   - `APPSHIELD_AUTH_ADMIN_TOKEN=<random >=24-char secret>` (never committed)
+   - `APPSHIELD_AUTH_PRIVATE_KEY_PATH` & `APPSHIELD_AUTH_PUBLIC_KEY_PATH` (ECDSA P-256 server signing keypair; back with KMS/HSM in production)
+   - `APPSHIELD_AUTH_TLS_CERT_PATH` & `APPSHIELD_AUTH_TLS_KEY_PATH` (or `APPSHIELD_AUTH_BEHIND_TLS_PROXY=true` behind a TLS 1.3 ingress)
+3. **Optional Play Integrity & Key Attestation**:
+   - `APPSHIELD_PLAY_INTEGRITY_SA_PATH` & `APPSHIELD_REQUIRE_PLAY_INTEGRITY=true`
+   - `APPSHIELD_ATTESTATION_ROOT_PEM_PATH` & `APPSHIELD_ATTESTATION_IS_GOOGLE_ROOT=true`
+4. **Probes & Operations**:
+   - Liveness: `GET /v1/health` (`200 {"status": "ok"}`)
+   - Readiness: `GET /v1/ready` (`200 {"ready": true, "db_schema_version": ...}`)
+   - Backup/restore: use SQLite online backup (`sqlite3.Connection.backup`) to a separate encrypted volume and verify restoration into a fresh container instance.
+   - Logging: structured JSON logs redact `nonce_prefix` and `license_prefix`; verify no private keys or bearer tokens are logged.
