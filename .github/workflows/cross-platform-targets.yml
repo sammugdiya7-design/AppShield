@@ -171,7 +171,9 @@ jobs:
           pip install -e .
 
       - name: Build, inspect, and run Swift iOS fixture on Simulator
+        shell: bash
         run: |
+          trap 'echo "::error::IOS_ERR line=$LINENO cmd=$BASH_COMMAND"' ERR
           VAL_ROOT="/tmp/appshield_ios_ci"
           rm -rf "$VAL_ROOT" && mkdir -p "$VAL_ROOT"
           python - <<'PY'
