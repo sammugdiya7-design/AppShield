@@ -232,7 +232,6 @@ jobs:
             -project "$VAL_ROOT/ios_uitest_copy/IosSampleApp.xcodeproj" \
             -scheme IosSampleApp \
             -configuration Debug \
-            -sdk iphonesimulator \
             -destination "id=$UDID" \
             -derivedDataPath "$VAL_ROOT/uitest_derived" \
             CODE_SIGN_IDENTITY="-" > "$VAL_ROOT/xcode_test.log" 2>&1; then
